@@ -171,9 +171,7 @@ def main():
         domain = st.sidebar.selectbox(
             "Select DKB Domain:",
             ["general", "finance_fraud", "iot_streaming"],
-            index=[
-                "general", "finance_fraud", "iot_streaming"
-            ].index(session.get("domain", "general")),
+            index="general",
         )
         session["domain"] = domain
 
@@ -183,42 +181,21 @@ def main():
             target_col = st.selectbox(
                 "Target column (anomaly flag):",
                 ["None"] + all_cols,
-                index=[
-                    0
-                    if session.get("target_col", "None") not in ["None"] + all_cols
-                    else ["None"] + all_cols
-                    .index(session["target_col"])
-                    if session.get("target_col", "None") in ["None"] + all_cols
-                    else 0
-                ],
+                index=0,
             )
             target_col = None if target_col == "None" else target_col
 
             timestamp_col = st.selectbox(
                 "Timestamp column (for time-series):",
                 ["None"] + all_cols,
-                index=[
-                    0
-                    if session.get("timestamp_col", "None") not in ["None"] + all_cols
-                    else ["None"] + all_cols
-                    .index(session["timestamp_col"])
-                    if session.get("timestamp_col", "None") in ["None"] + all_cols
-                    else 0
-                ],
+                index=0,
             )
             timestamp_col = None if timestamp_col == "None" else timestamp_col
 
             group_col = st.selectbox(
                 "Group/Device ID column:",
                 ["None"] + all_cols,
-                index=[
-                    0
-                    if session.get("group_col", "None") not in ["None"] + all_cols
-                    else ["None"] + all_cols
-                    .index(session["group_col"])
-                    if session.get("group_col", "None") in ["None"] + all_cols
-                    else 0
-                ],
+                index=0,
             )
             group_col = None if group_col == "None" else group_col
 
