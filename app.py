@@ -5,8 +5,9 @@ Features:
 - DKB domain selection (general, finance_fraud, iot_streaming)
 - Low-latency streaming mode toggle
 - Anomaly probability threshold adjuster
-- Column mapping for Target, Timestamp, Group
+- Automatic column detection and mapping
 - End-to-end pipeline with safe fallback checks for blank layers
+- Robust data handling (NaN, inf, mixed types)
 """
 
 from __future__ import annotations
@@ -21,6 +22,173 @@ import pandas as pd
 
 # Streamlit imported at module level so @st.cache_resource works
 import streamlit as st
+
+# ---------------------------------------------------------------------------
+# Helper: synthetic demo dataset (NO Streamlit dependencies inside)
+# ---------------------------------------------------------------------------
+def get_synthetic_anomaly_dataset(
+    n_rows: int = 1000,
+    n_features: int = 5,
+    anomaly_ratio: float = 0.05,
+    random_state: int = 42,
+) -> pd.DataFrame:
+    """Generate a synthetic tabular dataset with anomalies for demonstration."""
+    rs = np.random.RandomState(random_state)
+    X = rs.randn(n_rows, n_features)
+    # Create binary target: ~95% normal, ~5% anomaly
+    y = np.zeros(n_rows, dtype=int)
+    n_anomalies = max(1, int(n_rows * anomaly_ratio))
+    anomaly_indices = rs.choice(n_rows, size=n_anomalies, replace=False)
+    y[anomaly_indices] = 1
+    # Add some correlated features
+    X[:, 1] = X[:, 0] * 0.8 + rs.randn(n_rows) * 0.2
+    X[:, 2] = X[:, 1] * 0.7 + rs.randn(n_rows) * 0.3
+    # Add a timestamp column
+    timestamps = pd.date_range("2024-01-01", periods=n_rows, freq="h")
+    # Add some text variety for multimodal detection
+    text_feats = ["sample_text"] * n_rows
+    # Replace first few anomaly text entries
+    n_replace = min(n_anomalies, max(1, n_rows // 20))
+    for idx in anomaly_indices[:n_replace]:
+        text_feats[idx] = "ANOMALY_SIGNAL"
+
+    df = pd.DataFrame(
+        {
+            f"feature_{i}": X[:, i]
+            for i in range(n_features)
+        }
+    )
+    df["target"] = y
+    df["timestamp"] = timestamps
+    df["text_feature"] = text_feats
+    # Add an ID/group column
+    df["device_id"] = [f"device_{i % 50}" for i in range(n_rows)]
+
+    return df
+
+
+# ---------------------------------------------------------------------------
+# Automatic column detection helpers
+# ---------------------------------------------------------------------------
+def _is_binary_series(s: pd.Series) -> bool:
+    """Check if a series looks like a binary target (0/1 or True/False)."""
+    vals = s.dropna().unique()
+    if len(vals) == 0:
+        return False
+    # Check for 0/1 or True/False
+    if set(map(str, vals)).issubset({"0", "1", "True", "False", "true", "false"}):
+        return True
+    # Check for numeric with exactly 2 unique values
+    if len(vals) == 2:
+        try:
+            numeric_vals = pd.to_numeric(vals, errors="coerce")
+            if not numeric_vals.isna().all():
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def _is_date_series(s: pd.Series) -> bool:
+    """Check if a series looks like timestamps/dates."""
+    sample = s.dropna().head(20)
+    if len(sample) == 0:
+        return False
+    for val in sample:
+        try:
+            pd.to_datetime(val)
+        except (ValueError, TypeError):
+            return False
+    return True
+
+
+def _detect_target_column(df: pd.DataFrame, user_selected: Optional[str]) -> Optional[str]:
+    """Automatically detect the target column if user didn't select one."""
+    if user_selected and user_selected in df.columns:
+        # User explicitly selected - check if it's binary
+        if _is_binary_series(df[user_selected]):
+            return user_selected
+        # If not binary, still allow user choice
+        return user_selected
+
+    # Auto-detect: look for binary columns
+    for col in df.columns:
+        if _is_binary_series(df[col]):
+            # Prefer columns named like target/anomaly
+            name_lower = col.lower()
+            if any(kw in name_lower for kw in ["target", "anomaly", "flag", "binary", "result"]):
+                return col
+
+    # Last resort: first binary column found
+    for col in df.columns:
+        if _is_binary_series(df[col]):
+            return col
+
+    return None
+
+
+def _detect_timestamp_column(df: pd.DataFrame, user_selected: Optional[str]) -> Optional[str]:
+    """Automatically detect the timestamp column if user didn't select one."""
+    if user_selected and user_selected in df.columns:
+        if _is_date_series(df[user_selected]):
+            return user_selected
+        # User selected but not dates - still allow but warn
+        return user_selected
+
+    # Auto-detect: look for date-like columns
+    for col in df.columns:
+        if _is_date_series(df[col]):
+            # Prefer columns with date-related names
+            name_lower = col.lower()
+            if any(kw in name_lower for kw in ["date", "time", "timestamp", "period", "hour", "minute"]):
+                return col
+
+    # Last resort: first date-like column found
+    for col in df.columns:
+        if _is_date_series(df[col]):
+            return col
+
+    return None
+
+
+def _detect_group_column(df: pd.DataFrame, user_selected: Optional[str]) -> Optional[str]:
+    """Detect group/ID column - optional, just return selected or first text column."""
+    if user_selected and user_selected in df.columns:
+        return user_selected
+
+    # Try text columns with low cardinality (likely IDs)
+    for col in df.columns:
+        if df[col].dtype == object or df[col].nunique() < min(100, len(df) // 10):
+            if df[col].nunique() > 1:
+                return col
+
+    return None
+
+
+def _clean_data(df: pd.DataFrame) -> pd.DataFrame:
+    """Clean dataframe: handle inf, NaN, and mixed types."""
+    df = df.copy()
+
+    # Replace inf with NaN, then fill NaN
+    df = df.replace([np.inf, -np.inf], np.nan)
+
+    # For numeric columns, fill with median
+    for col in df.select_dtypes(include=[np.number]).columns:
+        df[col] = df[col].fillna(df[col].median())
+
+    # For object columns, fill with mode or "unknown"
+    for col in df.select_dtypes(exclude=[np.number]).columns:
+        df[col] = df[col].fillna("unknown")
+
+    # Convert all columns to best possible types
+    for col in df.columns:
+        try:
+            df[col] = pd.to_numeric(df[col], errors="ignore")
+        except (ValueError, TypeError):
+            pass
+
+    return df
+
 
 # ---------------------------------------------------------------------------
 # Helper: synthetic demo dataset (NO Streamlit dependencies inside)
@@ -149,11 +317,15 @@ def main():
         uploaded = st.sidebar.file_uploader("Choose a .csv file", type=["csv"])
         if uploaded is not None:
             df = pd.read_csv(uploaded)
+            # Auto-clean data
+            df = _clean_data(df)
             st.sidebar.success(f"Loaded CSV: {len(df)} rows, {len(df.columns)} columns.")
     elif data_source == "Upload .parquet file":
         uploaded = st.sidebar.file_uploader("Choose a .parquet file", type=["parquet"])
         if uploaded is not None:
             df = pd.read_parquet(uploaded)
+            # Auto-clean data
+            df = _clean_data(df)
             st.sidebar.success(f"Loaded parquet: {len(df)} rows, {len(df.columns)} columns.")
 
     # Continue if we have a dataframe
@@ -171,32 +343,48 @@ def main():
         domain = st.sidebar.selectbox(
             "Select DKB Domain:",
             ["general", "finance_fraud", "iot_streaming"],
-            index="general",
+            index=0,
         )
         session["domain"] = domain
 
-        # Column mapping
+        # Column mapping with auto-detection
         with st.sidebar.expander("Column Mapping"):
             all_cols = list(df.columns)
+
+            # Auto-detect target and timestamp, but allow user override
+            default_target = _detect_target_column(df, session.get("target_col"))
             target_col = st.selectbox(
                 "Target column (anomaly flag):",
                 ["None"] + all_cols,
                 index=0,
             )
+            # If user didn't explicitly select, use auto-detected
+            if session.get("target_col") is None or session.get("target_col") == "None":
+                target_col = default_target if default_target else target_col
             target_col = None if target_col == "None" else target_col
 
+            # Auto-detect timestamp column
+            default_timestamp = _detect_timestamp_column(df, session.get("timestamp_col"))
             timestamp_col = st.selectbox(
                 "Timestamp column (for time-series):",
                 ["None"] + all_cols,
                 index=0,
             )
+            # If user didn't explicitly select, use auto-detected
+            if session.get("timestamp_col") is None or session.get("timestamp_col") == "None":
+                timestamp_col = default_timestamp if default_timestamp else timestamp_col
             timestamp_col = None if timestamp_col == "None" else timestamp_col
 
+            # Group/ID column
+            default_group = _detect_group_column(df, session.get("group_col"))
             group_col = st.selectbox(
                 "Group/Device ID column:",
                 ["None"] + all_cols,
                 index=0,
             )
+            # If user didn't explicitly select, use auto-detected
+            if session.get("group_col") is None or session.get("group_col") == "None":
+                group_col = default_group if default_group else group_col
             group_col = None if group_col == "None" else group_col
 
         # Streaming mode toggle
@@ -261,6 +449,7 @@ def main():
                         session["pipeline_result"] = result
                     except Exception as e:
                         st.error(f"Pipeline error: {e}")
+                        # Provide fallback anomaly scores
                         anomaly_scores = np.full(len(df_input), 0.5)
 
                 # Store result in session state if available
