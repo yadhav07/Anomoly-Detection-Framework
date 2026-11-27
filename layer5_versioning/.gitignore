@@ -1,0 +1,8 @@
+# Layer 5 runtime outputs
+demo_output/
+ui_artifacts/
+.pytest_cache/
+mlflow_store/
+checkpoints/
+feature_registry/
+logs/

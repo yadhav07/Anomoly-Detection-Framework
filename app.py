@@ -276,6 +276,30 @@ def safe_import_dkb() -> dict:
         return {"ok": False}
 
 
+@st.cache_resource
+def safe_import_layer5() -> dict:
+    """Import Layer 5 Versioning & Concerns safely."""
+    try:
+        from layer5_versioning.ui import create_ui_pipeline, record_pipeline_run, render_layer5_ui
+        return {
+            "ok": True,
+            "pipeline": create_ui_pipeline(),
+            "record_pipeline_run": record_pipeline_run,
+            "render_layer5_ui": render_layer5_ui,
+        }
+    except Exception as e:
+        logging.warning(f"Layer 5 import failed: {e}")
+        return {"ok": False, "error": str(e)}
+
+
+def _record_layer5_for_pipeline_run(df_input: pd.DataFrame, result: dict, session: dict):
+    """Hook to record Layer 3 pipeline runs inside Layer 5."""
+    layer5 = safe_import_layer5()
+    if not layer5.get("ok"):
+        return None
+    return layer5["record_pipeline_run"](layer5["pipeline"], df_input, result, session)
+
+
 # ---------------------------------------------------------------------------
 # Layer renderer: shows content per selected layer
 # ---------------------------------------------------------------------------
@@ -324,6 +348,10 @@ def _render_layer_content(selected_layer: str, df: pd.DataFrame, session: dict):
                             save_results=True,
                         )
                         session["pipeline_result"] = result
+                        try:
+                            _record_layer5_for_pipeline_run(df_input, result, session)
+                        except Exception as l5_err:
+                            logging.warning(f"Layer 5 tracking skipped: {l5_err}")
                         st.success("Pipeline completed successfully!")
                     except Exception as e:
                         st.error(f"Pipeline error: {e}")
@@ -404,10 +432,16 @@ def _render_layer_content(selected_layer: str, df: pd.DataFrame, session: dict):
             st.warning("Reporting module not yet implemented.")
 
     elif selected_layer == "Layer 5: Versioning":
-        st.info("### Layer 5: Versioning\n\n*TODO: To be implemented by teammate*")
-        st.caption("Handles model versioning, experiment tracking, and deployment artifacts.")
-        if st.button("Save Version", key="run_layer5"):
-            st.warning("Versioning module not yet implemented.")
+        # [Original placeholder commented out - integrated with layer5_versioning]
+        # st.info("### Layer 5: Versioning\n\n*TODO: To be implemented by teammate*")
+        # st.caption("Handles model versioning, experiment tracking, and deployment artifacts.")
+        # if st.button("Save Version", key="run_layer5"):
+        #     st.warning("Versioning module not yet implemented.")
+        layer5 = safe_import_layer5()
+        if not layer5.get("ok"):
+            st.error(f"Layer 5 unavailable: {layer5.get('error', 'unknown error')}")
+        else:
+            layer5["render_layer5_ui"](layer5["pipeline"], df, session)
 
 
 # ---------------------------------------------------------------------------
@@ -432,6 +466,9 @@ def main():
             "use_streaming": False,
             "threshold": 0.5,
             "pipeline_result": None,
+            "layer5_summary": None,
+            "layer5_drift_report": None,
+            "layer5_crash_demo": None,
         }
 
     session = st.session_state.session_data
@@ -598,6 +635,10 @@ def main():
                             save_results=True,
                         )
                         session["pipeline_result"] = result
+                        try:
+                            _record_layer5_for_pipeline_run(df_input, result, session)
+                        except Exception as l5_err:
+                            logging.warning(f"Layer 5 tracking skipped: {l5_err}")
                     except Exception as e:
                         st.error(f"Pipeline error: {e}")
                         # Provide fallback anomaly scores

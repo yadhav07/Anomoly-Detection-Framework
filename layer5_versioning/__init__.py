@@ -1,2 +1,72 @@
-"""Layer 5: Versioning - BLANK for Teammate 4."""
-# TODO: To be implemented by teammate
+"""Layer 5: Versioning and Concerns.
+
+Exposes the Layer 5 orchestrator and its five core components plus local
+security utilities.
+"""
+
+from .blocks import (
+    CheckpointManager,
+    ContextAndMaskingFilter,
+    DataIntegrityError,
+    DriftDetector,
+    ExperimentTracker,
+    FeatureRegistry,
+    FeatureRegistryClient,
+    Layer5JsonFormatter,
+    agent_context,
+    compute_md5_dataframe,
+    compute_md5_file,
+    compute_psi,
+    configure_logger,
+    detect_pii_columns,
+    get_logger,
+    install_exception_hook,
+    is_readonly,
+    lock_file_readonly,
+    log_unhandled_exception,
+    mask_dataframe_pii,
+    mask_pii_text,
+    mask_pii_value,
+    reset_agent_context,
+    set_agent_context,
+    timed_block,
+    timer,
+    unlock_file_writable,
+    verify_dataframe_integrity,
+    verify_file_integrity,
+)
+from .pipeline import Layer5Pipeline, VersioningAndConcernsPipeline
+
+__all__ = [
+    "CheckpointManager",
+    "ContextAndMaskingFilter",
+    "DataIntegrityError",
+    "DriftDetector",
+    "ExperimentTracker",
+    "FeatureRegistry",
+    "FeatureRegistryClient",
+    "Layer5JsonFormatter",
+    "Layer5Pipeline",
+    "VersioningAndConcernsPipeline",
+    "agent_context",
+    "compute_md5_dataframe",
+    "compute_md5_file",
+    "compute_psi",
+    "configure_logger",
+    "detect_pii_columns",
+    "get_logger",
+    "install_exception_hook",
+    "is_readonly",
+    "lock_file_readonly",
+    "log_unhandled_exception",
+    "mask_dataframe_pii",
+    "mask_pii_text",
+    "mask_pii_value",
+    "reset_agent_context",
+    "set_agent_context",
+    "timed_block",
+    "timer",
+    "unlock_file_writable",
+    "verify_dataframe_integrity",
+    "verify_file_integrity",
+]
