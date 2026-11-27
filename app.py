@@ -510,6 +510,7 @@ def main():
             if session.get("target_col") is None or session.get("target_col") == "None":
                 target_col = default_target if default_target else target_col
             target_col = None if target_col == "None" else target_col
+            session["target_col"] = target_col
 
             # Auto-detect timestamp column
             default_timestamp = _detect_timestamp_column(df, session.get("timestamp_col"))
@@ -522,6 +523,7 @@ def main():
             if session.get("timestamp_col") is None or session.get("timestamp_col") == "None":
                 timestamp_col = default_timestamp if default_timestamp else timestamp_col
             timestamp_col = None if timestamp_col == "None" else timestamp_col
+            session["timestamp_col"] = timestamp_col
 
             # Group/ID column
             default_group = _detect_group_column(df, session.get("group_col"))
@@ -534,6 +536,7 @@ def main():
             if session.get("group_col") is None or session.get("group_col") == "None":
                 group_col = default_group if default_group else group_col
             group_col = None if group_col == "None" else group_col
+            session["group_col"] = group_col
 
         # Streaming mode toggle
         use_streaming = st.sidebar.checkbox(
