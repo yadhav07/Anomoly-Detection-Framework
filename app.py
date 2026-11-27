@@ -277,6 +277,140 @@ def safe_import_dkb() -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Layer renderer: shows content per selected layer
+# ---------------------------------------------------------------------------
+def _render_layer_content(selected_layer: str, df: pd.DataFrame, session: dict):
+    """Render UI content based on the selected layer."""
+    domain = session.get("domain", "general")
+    target_col = session.get("target_col")
+    timestamp_col = session.get("timestamp_col")
+    group_col = session.get("group_col")
+    use_streaming = session.get("use_streaming", False)
+    threshold = session.get("threshold", 0.5)
+
+    if selected_layer == "Layer 1: Validation":
+        st.info("### Layer 1: Validation\n\n*TODO: To be implemented by teammate*")
+        st.caption("Validates data quality, schema compliance, and target consistency.")
+        if st.button("Run Validation", key="run_layer1"):
+            st.warning("Validation module not yet implemented.")
+
+    elif selected_layer == "Layer 2: Analysis":
+        st.info("### Layer 2: Analysis\n\n*TODO: To be implemented by teammate*")
+        st.caption("Performs EDA, feature distributions, correlation analysis, and drift detection.")
+        if st.button("Run Analysis", key="run_layer2"):
+            st.warning("Analysis module not yet implemented.")
+
+    elif selected_layer == "Layer 3: Modelling":
+        st.info("### Layer 3: Modelling - Anomaly Detection Pipeline")
+        st.caption("Runs the full 6-block modelling pipeline with CV selector, TabPFN, decision engine, adaptive baseline, AutoGluon ensemble, and unified summary.")
+
+        # Run pipeline button
+        if st.button("▶️ Run Anomaly Detection", type="primary", key="run_layer3"):
+            with st.spinner("Running pipeline..."):
+                layer3 = safe_import_layer3()
+                df_input = session["df"]
+
+                if not layer3["ok"]:
+                    st.error("Layer 3 pipeline unavailable.")
+                else:
+                    try:
+                        result = layer3["run_pipeline"](
+                            df=df_input,
+                            target_col=target_col,
+                            timestamp_col=timestamp_col,
+                            group_col=group_col,
+                            domain=domain,
+                            use_streaming=use_streaming,
+                            save_results=True,
+                        )
+                        session["pipeline_result"] = result
+                        st.success("Pipeline completed successfully!")
+                    except Exception as e:
+                        st.error(f"Pipeline error: {e}")
+                        session["pipeline_result"] = {}
+
+        # Display results if available
+        if session.get("pipeline_result"):
+            result = session["pipeline_result"]
+            st.success("Pipeline completed!")
+            # Show KPI cards
+            col1, col2, col3, col4 = st.columns(4)
+            champion = result.get("champion_model", "N/A")
+            cv_strategy = result.get("cv_metadata", {}).get("strategy", "N/A")
+            primary_metric = result.get("evaluation_metrics", {}).get("f1", result.get("evaluation_metrics", {}).get("roc_auc", 0))
+            anomaly_count = result.get("anomaly_count", 0)
+            with col1:
+                st.metric("Champion Model", champion)
+            with col2:
+                st.metric("CV Strategy", cv_strategy)
+            with col3:
+                st.metric("Primary Metric", f"{primary_metric:.4f}")
+            with col4:
+                st.metric("Detected Anomalies", f"{anomaly_count}")
+
+            # Show routing decision
+            st.info(f"**Routing Decision**: {result.get('routing_decision', {}).get('decision', 'unknown')}")
+
+            # A/B Leaderboard
+            st.subheader("📊 A/B Champion Leaderboard")
+            ab_data = result.get("ab_comparison", {})
+            ab_rows = []
+            if "champion" in ab_data:
+                ab_rows.append({"Model": ab_data.get("champion", "N/A"), "Primary Metric": f"{ab_data.get('champion_score', 0):.4f}"})
+            if ab_data.get("runner_up"):
+                ab_rows.append({"Model": ab_data.get("runner_up", "N/A"), "Primary Metric": f"{ab_data.get('runner_up_score', 0):.4f}"})
+            if ab_rows:
+                ab_df = pd.DataFrame(ab_rows)
+                st.table(ab_df.set_index("Model"))
+
+            # Anomaly score chart
+            st.subheader("📈 Anomaly Scores Over Time")
+            anomaly_scores = result.get("anomaly_scores", [])
+            if anomaly_scores:
+                n_display = min(len(anomaly_scores), len(df))
+                scores_df = pd.DataFrame({
+                    "timestamp": df["timestamp"].values[:n_display] if "timestamp" in df.columns else range(n_display),
+                    "anomaly_score": anomaly_scores[:n_display],
+                })
+                st.line_chart(scores_df.set_index("timestamp"))
+            else:
+                st.caption("No anomaly scores available.")
+
+            # Feature importance
+            st.subheader("🎯 Feature Importance")
+            fi = result.get("feature_importance", {})
+            if fi:
+                fi_df = pd.DataFrame(list(fi.items()), columns=["Feature", "Importance"])
+                st.bar_chart(fi_df.set_index("Feature"))
+            else:
+                st.caption("No feature importance available.")
+
+            # Download summary
+            st.subheader("💾 Download Unified Summary")
+            json_str = json.dumps(result, indent=2, default=str)
+            st.download_button(
+                label="Download anomaly_summary.json",
+                data=json_str,
+                file_name="anomaly_summary.json",
+                mime="application/json",
+            )
+        else:
+            st.info("Click '▶️ Run Anomaly Detection' to start the pipeline.")
+
+    elif selected_layer == "Layer 4: Reporting":
+        st.info("### Layer 4: Reporting\n\n*TODO: To be implemented by teammate*")
+        st.caption("Generates reports, dashboards, and export formats (PDF, HTML, Excel).")
+        if st.button("Generate Report", key="run_layer4"):
+            st.warning("Reporting module not yet implemented.")
+
+    elif selected_layer == "Layer 5: Versioning":
+        st.info("### Layer 5: Versioning\n\n*TODO: To be implemented by teammate*")
+        st.caption("Handles model versioning, experiment tracking, and deployment artifacts.")
+        if st.button("Save Version", key="run_layer5"):
+            st.warning("Versioning module not yet implemented.")
+
+
+# ---------------------------------------------------------------------------
 # App: main Streamlit frontend
 # ---------------------------------------------------------------------------
 def main():
@@ -309,6 +443,16 @@ def main():
         ["Built-in Synthetic Anomaly Dataset", "Upload .csv file", "Upload .parquet file"],
     )
 
+    # Layer selection menu
+    st.sidebar.header("🧭 Framework Layers")
+    layer_names = ["Layer 1: Validation", "Layer 2: Analysis", "Layer 3: Modelling", "Layer 4: Reporting", "Layer 5: Versioning"]
+    selected_layer = st.sidebar.radio(
+        "Select a layer:",
+        layer_names,
+        index=2,  # Default to Layer 3 (modelling) since it's fully implemented
+    )
+    session["selected_layer"] = selected_layer
+
     df = None
     if data_source == "Built-in Synthetic Anomaly Dataset":
         df = get_synthetic_anomaly_dataset(n_rows=500, anomaly_ratio=0.05)
@@ -337,6 +481,10 @@ def main():
         with st.expander("Data Preview", expanded=True):
             st.dataframe(df.head(10), use_container_width=True)
             st.caption(f"Shape: {df.shape[0]} rows × {df.shape[1]} columns")
+
+        # Layer content display based on selection
+        selected_layer = session.get("selected_layer", "Layer 3: Modelling")
+        _render_layer_content(selected_layer, df, session)
 
         # DKB domain selection
         dkb_result = safe_import_dkb()
@@ -591,7 +739,7 @@ def main():
         )
         st.markdown("### Quick Start")
         if st.button("Load Synthetic Dataset"):
-            st.experimental_rerun()
+            st.rerun()
 
 
 if __name__ == "__main__":
