@@ -453,7 +453,11 @@ def render_layer_4(df: pd.DataFrame, session: dict) -> dict:
         return {"report_generated": False}
     
     # Check if Layer 4 module is implemented
-    layer4_implemented = os.path.exists("layer4_reporting/__init__.py") and os.path.exists("layer4_reporting/blocks/__init__.py") and os.path.exists("layer4_reporting/blocks/pipeline.py")
+    layer4_implemented = (
+        os.path.exists("layer4_reporting/__init__.py")
+        and os.path.exists("layer4_reporting/blocks/__init__.py")
+        and os.path.exists("layer4_reporting/blocks/pipeline.py")
+    ) and os.path.exists("layer4_reporting/blocks/pipeline.py")
     
     if not layer4_implemented:
         st.info("### Layer 4: Reporting")
