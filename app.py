@@ -674,9 +674,6 @@ def main():
     if "layer_complete" not in st.session_state:
         st.session_state["layer_complete"] = {}
     
-    # Set the selected layer in session state
-    st.session_state["selected_layer"] = selected_layer
-    
     # Render the selected layer
     if df is None:
         st.info("👈 Please select a data source from the sidebar to begin.")
