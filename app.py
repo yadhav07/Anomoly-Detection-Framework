@@ -245,7 +245,7 @@ def render_layer_2(df: pd.DataFrame, session: dict) -> dict:
     if st.button("Run Analysis", key="run_layer2_btn"):
         with st.spinner("Running analysis..."):
             # Run EDA analysis
-            result = layer2_run.run_eda_analysis(df, target_col=target_col or None)
+            result = layer2_run(df, target_col=target_col or None)
         
         session["pipeline_result"] = session.get("pipeline_result", {})
         session["pipeline_result"]["eda_report"] = result
