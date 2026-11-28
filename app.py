@@ -12,6 +12,7 @@ Features:
 - Fixed holdout_model -> model reference errors
 - Fixed session state updates for column mapping
 - Safe fallback checks when layers 1/2/4/5 are blank
+- Results persist across layer switches
 """
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ from layer2_analysis import get_module_info as get_layer2_info
 from layer2_analysis import run_eda_analysis as layer2_run
 from layer3_modelling.pipeline import run_pipeline
 from layer4_reporting.blocks.html_report_builder import HTMLReportBuilder
+from layer4_reporting.blocks.pipeline import ReportingPipeline, run_reporting_pipeline
 from layer5_versioning import get_module_info as get_layer5_info
 
 # Page configuration
@@ -73,6 +75,7 @@ def init_session_state():
         "use_streaming": False,
         "threshold": 0.5,
         "pipeline_result": None,
+        "eda_report": None,
         "layer_complete": {},  # Track which layers user has completed
         "session_id": str(np.random.randint(10000, 99999)),
     }
@@ -160,6 +163,18 @@ def render_layer_1(df: pd.DataFrame, session: dict) -> dict:
     st.info("### Layer 1: Data Validation")
     st.caption("Validates data quality, schema compliance, and target consistency.")
     
+    # Display previous validation results if user returns to Layer 1
+    if session["layer_complete"].get("layer1"):
+        if session.get("pipeline_result") and "validation_report" in session["pipeline_result"]:
+            st.success("✅ Validation complete!")
+            prev_result = session["pipeline_result"]["validation_report"]
+            st.info(f"Target type detected: {prev_result.get('detected_target_type', 'unknown')}")
+            st.info(f"Missing data ratio: {prev_result.get('data_profile', {}).get('missing_ratio', 0):.2%}")
+            if prev_result.get("errors"):
+                st.error(f"Errors: {', '.join(prev_result.get('errors', []))}")
+            if prev_result.get("warnings"):
+                st.warning(f"Warnings: {', '.join(prev_result.get('warnings', []))}")
+    
     # Validation controls
     with st.expander("Validation Options", expanded=True):
         # Initialize from session state, fall back to empty
@@ -197,32 +212,39 @@ def render_layer_1(df: pd.DataFrame, session: dict) -> dict:
             group_col = st.text_input("Group/Device ID column (optional)", value=group_col)
     
     if st.button("Run Validation", key="run_layer1_btn"):
-        # Run validation
-        with st.spinner("Validating data..."):
-            result = layer1_validate(
-                df,
-                target_col=target_col or None,
-                timestamp_col=timestamp_col or None,
-                group_col=group_col or None,
-            )
-        
-        # Store results in session
-        session["target_col"] = target_col
-        session["timestamp_col"] = timestamp_col
-        session["group_col"] = group_col
-        session["pipeline_result"] = result
-        session["layer_complete"]["layer1"] = True
-        save_session_state()
-        
-        st.success("Validation complete!")
-        st.info(f"Target type detected: {result.get('detected_target_type', 'unknown')}")
-        st.info(f"Missing data ratio: {result.get('data_profile', {}).get('missing_ratio', 0):.2%}")
-        
-        if result.get("errors"):
-            st.error(f"Errors: {', '.join(result.get('errors', []))}")
-        
-        if result.get("warnings"):
-            st.warning(f"Warnings: {', '.join(result.get('warnings', []))}")
+        # Run validation only if not already completed
+        if not session["layer_complete"].get("layer1"):
+            with st.spinner("Validating data..."):
+                result = layer1_validate(
+                    df,
+                    target_col=target_col or None,
+                    timestamp_col=timestamp_col or None,
+                    group_col=group_col or None,
+                )
+            
+            # Store results in session
+            session["target_col"] = target_col
+            session["timestamp_col"] = timestamp_col
+            session["group_col"] = group_col
+            session["layer_complete"]["layer1"] = True
+            save_session_state()
+            
+            # Store validation result in pipeline_result for persistence across layer switches
+            if "pipeline_result" not in session or session["pipeline_result"] is None:
+                session["pipeline_result"] = {}
+            session["pipeline_result"]["validation_report"] = result
+            
+            st.success("Validation complete!")
+            st.info(f"Target type detected: {result.get('detected_target_type', 'unknown')}")
+            st.info(f"Missing data ratio: {result.get('data_profile', {}).get('missing_ratio', 0):.2%}")
+            
+            if result.get("errors"):
+                st.error(f"Errors: {', '.join(result.get('errors', []))}")
+            
+            if result.get("warnings"):
+                st.warning(f"Warnings: {', '.join(result.get('warnings', []))}")
+        else:
+            st.info("Validation already completed. Results preserved above.")
     
     # Show dependency info
     if not session["layer_complete"].get("layer1", False):
@@ -238,36 +260,56 @@ def render_layer_2(df: pd.DataFrame, session: dict) -> dict:
     st.info("### Layer 2: Exploratory Data Analysis")
     st.caption("Performs EDA, feature distributions, correlation analysis, and drift detection.")
     
+    # Display previous EDA results if user returns to Layer 2
+    if session["layer_complete"].get("layer2"):
+        if session.get("eda_report"):
+            st.success("✅ Analysis complete!")
+            profile = session["eda_report"].get("profile", {})
+            if profile:
+                st.info(f"**Row count:** {profile.get('row_count', 0)}")
+                st.info(f"**Column count:** {profile.get('column_count', 0)}")
+                st.info(f"**Memory usage:** {profile.get('memory_usage_mb', 0)} MB")
+            corr = session["eda_report"].get("correlations", {})
+            if corr.get("top_correlated"):
+                st.write("**Top correlations with target:**")
+                for feature, corr in corr["top_correlated"][:5]:
+                    sign = "🔺" if corr > 0 else "🔻"
+                    st.write(f"{feature}: {corr:.4f} {sign}")
+    
     with st.expander("Analysis Options", expanded=True):
         target_col = st.text_input("Target column", value=session.get("target_col", ""))
         method = st.selectbox("Correlation method", ["pearson", "spearman", "kendall"])
     
     if st.button("Run Analysis", key="run_layer2_btn"):
-        with st.spinner("Running analysis..."):
-            # Run EDA analysis
-            result = layer2_run(df, target_col=target_col or None)
-        
-        session["pipeline_result"] = session.get("pipeline_result", {})
-        session["pipeline_result"]["eda_report"] = result
-        session["layer_complete"]["layer2"] = True
-        save_session_state()
-        
-        st.success("Analysis complete!")
-        
-        # Display profile
-        profile = result.get("profile", {})
-        if profile:
-            st.info(f"**Row count:** {profile.get('row_count', 0)}")
-            st.info(f"**Column count:** {profile.get('column_count', 0)}")
-            st.info(f"**Memory usage:** {profile.get('memory_usage_mb', 0)} MB")
-        
-        # Display correlations
-        corr = result.get("correlations", {})
-        if corr.get("top_correlated"):
-            st.write("**Top correlations with target:**")
-            for feature, corr in corr["top_correlated"][:5]:
-                sign = "🔺" if corr > 0 else "🔻"
-                st.write(f"{feature}: {corr:.4f} {sign}")
+        # Run analysis only if not already completed
+        if not session["layer_complete"].get("layer2"):
+            with st.spinner("Running analysis..."):
+                result = layer2_run(df, target_col=target_col or None)
+            
+            # Store results in session
+            session["eda_report"] = result
+            session["layer_complete"]["layer2"] = True
+            session["target_col"] = target_col
+            save_session_state()
+            
+            st.success("Analysis complete!")
+            
+            # Display profile
+            profile = result.get("profile", {})
+            if profile:
+                st.info(f"**Row count:** {profile.get('row_count', 0)}")
+                st.info(f"**Column count:** {profile.get('column_count', 0)}")
+                st.info(f"**Memory usage:** {profile.get('memory_usage_mb', 0)} MB")
+            
+            # Display correlations
+            corr = result.get("correlations", {})
+            if corr.get("top_correlated"):
+                st.write("**Top correlations with target:**")
+                for feature, corr in corr["top_correlated"][:5]:
+                    sign = "🔺" if corr > 0 else "🔻"
+                    st.write(f"{feature}: {corr:.4f} {sign}")
+        else:
+            st.info("Analysis already completed. Results preserved above.")
     
     # Dependency info
     l1_complete = session["layer_complete"].get("layer1", False)
@@ -316,10 +358,12 @@ def render_layer_3(df: pd.DataFrame, session: dict) -> dict:
                     save_results=False,
                 )
                 
+                # Store results in session
                 session["pipeline_result"] = result
                 session["layer_complete"]["layer3"] = True
                 session["domain"] = domain
                 session["threshold"] = threshold
+                session["target_col"] = target_col
                 save_session_state()
                 
                 st.success("✅ Pipeline completed successfully!")
@@ -358,6 +402,29 @@ def render_layer_3(df: pd.DataFrame, session: dict) -> dict:
                 import traceback
                 st.exception(traceback.format_exc())
     
+    # Display previous pipeline results if user returns to Layer 3
+    if session["layer_complete"].get("layer3") and session.get("pipeline_result"):
+        st.success("✅ Pipeline previously completed!")
+        prev_result = session["pipeline_result"]
+        col_a, col_b, col_c, col_d = st.columns(4)
+        champion = prev_result.get("champion_model", "N/A")
+        anomaly_count = prev_result.get("anomaly_count", 0)
+        cv_strategy = prev_result.get("cv_metadata", {}).get("strategy", "N/A")
+        primary_metric = prev_result.get("evaluation_metrics", {}).get("f1", prev_result.get("evaluation_metrics", {}).get("roc_auc", 0))
+        
+        with col_a:
+            st.metric("Champion Model", champion)
+        with col_b:
+            st.metric("Detected Anomalies", anomaly_count)
+        with col_c:
+            st.metric("CV Strategy", cv_strategy)
+        with col_d:
+            st.metric("Primary Metric", f"{primary_metric:.4f}")
+        
+        routing = prev_result.get("routing_decision", {})
+        if routing:
+            st.info(f"**Routing Decision**: {routing.get('decision', 'unknown')}")
+    
     # Dependency info
     l1 = session["layer_complete"].get("layer1", False)
     l2 = session["layer_complete"].get("layer2", False)
@@ -386,7 +453,7 @@ def render_layer_4(df: pd.DataFrame, session: dict) -> dict:
         return {"report_generated": False}
     
     # Check if Layer 4 module is implemented
-    layer4_implemented = os.path.exists("layer4_reporting/__init__.py") and os.path.exists("layer4_reporting/blocks/__init__.py")
+    layer4_implemented = os.path.exists("layer4_reporting/__init__.py") and os.path.exists("layer4_reporting/blocks/__init__.py") and os.path.exists("layer4_reporting/blocks/pipeline.py")
     
     if not layer4_implemented:
         st.info("### Layer 4: Reporting")
