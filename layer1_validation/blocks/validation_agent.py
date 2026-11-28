@@ -78,7 +78,7 @@ def validate_data_schema(
         
         try:
             numeric_target = pd.to_numeric(target_values, errors="coerce")
-            if n_unique == 2 and not numeric_target.isna().all():
+            if n_unique == 2 and not pd.isna(numeric_target).all():
                 detected_target_type = "binary"
             elif n_unique > 2:
                 detected_target_type = "multi-class"
@@ -93,7 +93,7 @@ def validate_data_schema(
             if len(unique_vals) == 2:
                 try:
                     numeric_vals = pd.to_numeric(unique_vals, errors="coerce")
-                    if not numeric_vals.isna().all():
+                    if not pd.isna(numeric_vals).all():
                         detected_target_type = "binary"
                         target_col = col
                         break
