@@ -24,9 +24,13 @@ import os
 import sys
 
 # Ensure the app directory is in the Python path
-app_dir = os.path.dirname(os.path.abspath(__file__))
+app_dir = r"D:\Predictive_Analysis_Framework\anomaly-agentic-ai"
 if app_dir not in sys.path:
     sys.path.insert(0, app_dir)
+# Also add parent directory for any relative imports
+parent_dir = r"D:\Predictive_Analysis_Framework"
+if parent_dir not in sys.path:
+    sys.path.insert(0, parent_dir)
 
 import numpy as np
 import pandas as pd
