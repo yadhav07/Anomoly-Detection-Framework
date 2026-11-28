@@ -21,6 +21,12 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sys
+
+# Ensure the app directory is in the Python path
+app_dir = os.path.dirname(os.path.abspath(__file__))
+if app_dir not in sys.path:
+    sys.path.insert(0, app_dir)
 
 import numpy as np
 import pandas as pd
@@ -479,11 +485,12 @@ def render_layer_4(df: pd.DataFrame, session: dict) -> dict:
         return {"report_generated": False}
     
     # Check if Layer 4 module is implemented
-    layer4_implemented = (
-        os.path.exists("layer4_reporting/__init__.py")
-        and os.path.exists("layer4_reporting/blocks/__init__.py")
-        and os.path.exists("layer4_reporting/blocks/pipeline.py")
-    )
+    try:
+        from layer4_reporting.blocks.html_report_builder import HTMLReportBuilder
+        from layer4_reporting.blocks.pipeline import ReportingPipeline
+        layer4_implemented = True
+    except ImportError:
+        layer4_implemented = False
     
     if not layer4_implemented:
         st.info("### Layer 4: Reporting")
