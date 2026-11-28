@@ -2,71 +2,26 @@
 
 Exposes the Layer 5 orchestrator and its five core components plus local
 security utilities.
+
+Layers:
+- checkpoints: Model checkpoint management and versioning
+- drift: Data drift detection and monitoring
+- registry: Feature registry and model version tracking
+- security: Access control and audit logging
+- structured_logging: Performance monitoring and logging
+
+Core Exposures:
+- CheckpointManager: Save/load model states with version tags
+- DriftDetector: Statistical drift detection (PSI, KS test)
+- FeatureRegistry: Register and track feature versions
+- SecurityAudit: Access logging and permission tracking
+- PerfLogger: Execution timing and resource usage tracking
+
+Returns a versioning orchestrator dict with keys:
+- checkpoints: CheckpointManager instance
+- drift: DriftDetector instance
+- registry: FeatureRegistry instance
+- security: SecurityAudit instance
+- logging: PerfLogger instance
+- status: overall system status
 """
-
-from .blocks import (
-    CheckpointManager,
-    ContextAndMaskingFilter,
-    DataIntegrityError,
-    DriftDetector,
-    ExperimentTracker,
-    FeatureRegistry,
-    FeatureRegistryClient,
-    Layer5JsonFormatter,
-    agent_context,
-    compute_md5_dataframe,
-    compute_md5_file,
-    compute_psi,
-    configure_logger,
-    detect_pii_columns,
-    get_logger,
-    install_exception_hook,
-    is_readonly,
-    lock_file_readonly,
-    log_unhandled_exception,
-    mask_dataframe_pii,
-    mask_pii_text,
-    mask_pii_value,
-    reset_agent_context,
-    set_agent_context,
-    timed_block,
-    timer,
-    unlock_file_writable,
-    verify_dataframe_integrity,
-    verify_file_integrity,
-)
-from .pipeline import Layer5Pipeline, VersioningAndConcernsPipeline
-
-__all__ = [
-    "CheckpointManager",
-    "ContextAndMaskingFilter",
-    "DataIntegrityError",
-    "DriftDetector",
-    "ExperimentTracker",
-    "FeatureRegistry",
-    "FeatureRegistryClient",
-    "Layer5JsonFormatter",
-    "Layer5Pipeline",
-    "VersioningAndConcernsPipeline",
-    "agent_context",
-    "compute_md5_dataframe",
-    "compute_md5_file",
-    "compute_psi",
-    "configure_logger",
-    "detect_pii_columns",
-    "get_logger",
-    "install_exception_hook",
-    "is_readonly",
-    "lock_file_readonly",
-    "log_unhandled_exception",
-    "mask_dataframe_pii",
-    "mask_pii_text",
-    "mask_pii_value",
-    "reset_agent_context",
-    "set_agent_context",
-    "timed_block",
-    "timer",
-    "unlock_file_writable",
-    "verify_dataframe_integrity",
-    "verify_file_integrity",
-]
