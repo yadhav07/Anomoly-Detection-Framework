@@ -252,14 +252,13 @@ def render_layer_1(df: pd.DataFrame, session: dict) -> dict:
             
             if result.get("warnings"):
                 st.warning(f"Warnings: {', '.join(result.get('warnings', []))}")
-            
-            # Move to next layer button
-            if not session["layer_complete"].get("layer2"):
-                if st.button("→ Move to Layer 2: Analysis", key="move_to_layer2"):
-                    st.session_state["selected_layer"] = "Layer 2: Analysis"
-                    st.rerun()
-        else:
-            st.info("Validation already completed. Results preserved above.")
+    
+    # Move to next layer button - OUTSIDE the Run Validation button block
+    # so it persists across reruns
+    if session["layer_complete"].get("layer1") and not session["layer_complete"].get("layer2"):
+        if st.button("→ Move to Layer 2: Analysis", key="move_to_layer2"):
+            st.session_state["selected_layer"] = "Layer 2: Analysis"
+            st.rerun()
     
     # Show dependency info
     if not session["layer_complete"].get("layer1", False):
@@ -326,7 +325,7 @@ def render_layer_2(df: pd.DataFrame, session: dict) -> dict:
         else:
             st.info("Analysis already completed. Results preserved above.")
     
-    # Move to next layer button
+    # Move to next layer button - OUTSIDE the Run Analysis button block
     if session["layer_complete"].get("layer2") and not session["layer_complete"].get("layer3"):
         if st.button("→ Move to Layer 3: Modelling", key="move_to_layer3"):
             st.session_state["selected_layer"] = "Layer 3: Modelling"
@@ -446,7 +445,7 @@ def render_layer_3(df: pd.DataFrame, session: dict) -> dict:
         if routing:
             st.info(f"**Routing Decision**: {routing.get('decision', 'unknown')}")
     
-    # Move to next layer button
+    # Move to next layer button - OUTSIDE the Run Pipeline button block
     if session["layer_complete"].get("layer3") and not session["layer_complete"].get("layer4"):
         if st.button("→ Move to Layer 4: Reporting", key="move_to_layer4"):
             st.session_state["selected_layer"] = "Layer 4: Reporting"
@@ -524,7 +523,7 @@ def render_layer_4(df: pd.DataFrame, session: dict) -> dict:
     session["layer_complete"]["layer4"] = True
     save_session_state()
     
-    # Move to next layer button
+    # Move to next layer button - OUTSIDE the reporting block
     if session["layer_complete"].get("layer4") and not session["layer_complete"].get("layer5"):
         if st.button("→ Move to Layer 5: Versioning", key="move_to_layer5"):
             st.session_state["selected_layer"] = "Layer 5: Versioning"
