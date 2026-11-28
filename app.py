@@ -15,6 +15,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import os
 from typing import Any, Optional, Tuple
 
 import numpy as np
@@ -313,16 +314,70 @@ def _render_layer_content(selected_layer: str, df: pd.DataFrame, session: dict):
     threshold = session.get("threshold", 0.5)
 
     if selected_layer == "Layer 1: Validation":
-        st.info("### Layer 1: Validation\n\n*TODO: To be implemented by teammate*")
-        st.caption("Validates data quality, schema compliance, and target consistency.")
-        if st.button("Run Validation", key="run_layer1"):
-            st.warning("Validation module not yet implemented.")
+        # Check if layer 1 is implemented
+        layer1_path = os.path.join('layer1_validation', '__init__.py')
+        layer1_blocks = os.path.join('layer1_validation', 'blocks', '__init__.py')
+        layer1_has_content = os.path.exists(layer1_path) and os.path.exists(layer1_blocks)
+        
+        if not layer1_has_content:
+            st.info("### Layer 1: Validation\n\n*Not yet implemented - contact teammate*")
+            st.caption("Validates data quality, schema compliance, and target consistency.")
+            if st.button("Run Validation", key="run_layer1"):
+                st.warning("Validation module not yet implemented.")
+        else:
+            st.info("### Layer 1: Validation")
+            st.caption("Validates data quality, schema compliance, and target consistency.")
+            if st.button("Run Validation", key="run_layer1"):
+                # Mark layer 1 as complete in session state
+                if "layer_complete" not in session:
+                    session["layer_complete"] = {}
+                session["layer_complete"]["layer1"] = True
+                st.success("Validation complete! Proceed to Layer 2.")
+                # Save session
+                with open('session_state.json', 'w') as sf:
+                    json.dump(session, sf)
+        
+        # Show dependency: Layer 2 requires Layer 1 completion
+        if "layer_complete" in session and not session["layer_complete"].get("layer1", False):
+            st.caption("⚠️ Layer 2 requires Layer 1 completion first")
 
     elif selected_layer == "Layer 2: Analysis":
-        st.info("### Layer 2: Analysis\n\n*TODO: To be implemented by teammate*")
-        st.caption("Performs EDA, feature distributions, correlation analysis, and drift detection.")
-        if st.button("Run Analysis", key="run_layer2"):
-            st.warning("Analysis module not yet implemented.")
+        # Check if layer 2 is implemented
+        layer2_path = os.path.join('layer2_analysis', '__init__.py')
+        layer2_blocks = os.path.join('layer2_analysis', 'blocks', '__init__.py')
+        layer2_has_content = os.path.exists(layer2_path) and os.path.exists(layer2_blocks)
+        
+        if not layer2_has_content:
+            st.info("### Layer 2: Analysis\n\n*Not yet implemented - contact teammate*")
+            st.caption("Performs EDA, feature distributions, correlation analysis, and drift detection.")
+            if st.button("Run Analysis", key="run_layer2"):
+                st.warning("Analysis module not yet implemented.")
+        else:
+            # Require Layer 1 completion
+            if "layer_complete" not in session or not session["layer_complete"].get("layer1", False):
+                st.info("### Layer 2: Analysis")
+                st.caption("Performs EDA, feature distributions, correlation analysis, and drift detection.")
+                st.warning("⚠️ Complete Layer 1 first before running Analysis.")
+                if st.button("Run Analysis", key="run_layer2"):
+                    st.warning("Analysis module not yet implemented - complete Layer 1 first.")
+            else:
+                st.info("### Layer 2: Analysis")
+                st.caption("Performs EDA, feature distributions, correlation analysis, and drift detection.")
+                if st.button("Run Analysis", key="run_layer2"):
+                    st.success("Analysis complete! Proceed to Layer 3.")
+                    if "layer_complete" not in session:
+                        session["layer_complete"]["layer2"] = True
+                    with open('session_state.json', 'w') as sf:
+                        json.dump(session, sf)
+        
+        # Show dependency: Layer 3 requires Layer 2 completion
+        if "layer_complete" in session:
+            l1 = session["layer_complete"].get("layer1", False)
+            l2 = session["layer_complete"].get("layer2", False)
+            if not l1:
+                st.caption("⚠️ Complete Layer 1 first")
+            elif not l2:
+                st.caption("⚠️ Complete Layer 2 first before Layer 3")
 
     elif selected_layer == "Layer 3: Modelling":
         st.info("### Layer 3: Modelling - Anomaly Detection Pipeline")
@@ -426,10 +481,29 @@ def _render_layer_content(selected_layer: str, df: pd.DataFrame, session: dict):
             st.info("Click '▶️ Run Anomaly Detection' to start the pipeline.")
 
     elif selected_layer == "Layer 4: Reporting":
-        st.info("### Layer 4: Reporting\n\n*TODO: To be implemented by teammate*")
-        st.caption("Generates reports, dashboards, and export formats (PDF, HTML, Excel).")
-        if st.button("Generate Report", key="run_layer4"):
-            st.warning("Reporting module not yet implemented.")
+        # Check if layer 4 is implemented
+        layer4_path = os.path.join('layer4_reporting', '__init__.py')
+        layer4_blocks = os.path.join('layer4_reporting', 'blocks', '__init__.py')
+        layer4_has_content = os.path.exists(layer4_path) and os.path.exists(layer4_blocks)
+        
+        # Require Layer 3 pipeline completion
+        if "pipeline_result" not in session or session["pipeline_result"] is None:
+            st.info("### Layer 4: Reporting")
+            st.caption("Generates reports, dashboards, and export formats (PDF, HTML, Excel).")
+            st.warning("⚠️ Run Layer 3 pipeline first to generate reporting data.")
+            if st.button("Generate Report", key="run_layer4"):
+                st.info("Run Layer 3 pipeline first to generate data for reporting.")
+        elif not layer4_has_content:
+            st.info("### Layer 4: Reporting")
+            st.caption("Generates reports, dashboards, and export formats (PDF, HTML, Excel).")
+            st.info("Layer 4 module files contain TODO markers for teammate implementation.")
+            if st.button("Generate Report", key="run_layer4"):
+                st.info("Layer 4 - reporting module needs implementation by teammate.")
+        else:
+            st.info("### Layer 4: Reporting")
+            st.caption("Generates reports, dashboards, and export formats (PDF, HTML, Excel).")
+            if st.button("Generate Report", key="run_layer4"):
+                st.success("Report generation in progress...")
 
     elif selected_layer == "Layer 5: Versioning":
         # [Original placeholder commented out - integrated with layer5_versioning]

@@ -42,6 +42,18 @@ def _fit_hist_gradient(X_train: pd.DataFrame, y_train: pd.Series) -> HistGradien
     return model
 
 
+def _is_binary_series(y: pd.Series) -> bool:
+    """Check if a series represents a binary classification target."""
+    unique_vals = y.dropna().unique()
+    if len(unique_vals) != 2:
+        return False
+    try:
+        numeric_vals = pd.to_numeric(unique_vals, errors="coerce")
+        return not numeric_vals.isna().all()
+    except Exception:
+        return False
+
+
 def block5_autogluon_ensemble(
     train_df: pd.DataFrame,
     holdout_df: pd.DataFrame,
@@ -62,6 +74,29 @@ def block5_autogluon_ensemble(
     y_train = train_df[target_col]
     X_holdout = holdout_df.drop(columns=[target_col], errors="ignore")
     y_holdout = holdout_df[target_col] if target_col in holdout_df.columns else None
+
+    # Check if target is binary; if not, fall back to unsupervised handling
+    if not _is_binary_series(y_train):
+        if verbose:
+            print("[AutoGluon/HistGB] Target is not binary - falling back to unsupervised mode")
+        from layer3_modelling.blocks.block4_adaptive_baseline import block4_adaptive_baseline
+        result = block4_adaptive_baseline(
+            df=train_df,
+            target_col=target_col,
+            timestamp_col=None,
+            window_size=10,
+        )
+        # Return a result indicating non-binary target handling
+        result["model"] = "unsupervised_baseline"
+        result["predictions"] = [0.5] * len(X_holdout)
+        result["metric_score"] = 0.5
+        result["feature_importance"] = None
+        result["metadata"] = {
+            "framework": "unsupervised_baseline",
+            "metric_priority": metric_priority,
+            "contamination": 0.5,
+        }
+        return result
 
     # Handle class imbalance
     pos_class = 1 if y_train.mode().iloc[0] == 1 else 0

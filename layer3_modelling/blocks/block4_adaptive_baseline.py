@@ -49,60 +49,54 @@ def block4_adaptive_baseline(
     numeric_cols = df.select_dtypes(include=[np.number]).columns.tolist()
     score_column = numeric_cols[0] if numeric_cols else df.columns[0]
 
+    anomaly_scores = None
+    z_scores = None
+    isolation_scores = None
+
     if target_col is not None and target_col in df.columns:
-        # Supervised: compute residuals or use probability predictions
-        # Simple approach: use the probability of the majority class as baseline
-        class_0_count = (df[target_col] == 0).sum()
-        class_1_count = (df[target_col] == 1).sum()
-        majority_prob = class_0_count / len(df) if class_0_count > class_1_count else class_1_count / len(df)
-        anomaly_scores = np.full(len(df), 1.0 - majority_prob)
-        # For labeled data, compute z-scores on features
-        z_scores = _rolling_zscore(df.iloc[:, 0].astype(float), window=window_size)
-        isolation_scores = np.full(len(df), 0.5)
-    else:
-        # Unsupervised: use rolling stats + IsolationForest blending
-        # Use first numeric column for scoring
-        feature_data = df[numeric_cols].fillna(0).astype(float)
-        
-        # Rolling Z-scores
-        z_scores = _rolling_zscore(feature_data.iloc[:, 0], window=window_size)
-        
-        # Rolling IQR deviations
-        iqr_dev = _iqr_deviation(feature_data.iloc[:, 0], window=window_size)
-        
-        # Combine Z and IQR
+        # Check if target is binary (0/1)
+        target_vals = df[target_col].dropna().unique()
+        is_binary = len(target_vals) == 2
+        try:
+            numeric_vals = pd.to_numeric(target_vals, errors="coerce")
+            is_binary = not numeric_vals.isna().all() and len(numeric_vals) == 2
+        except Exception:
+            is_binary = False
+
+        if is_binary:
+            # Supervised: target is binary (anomaly detection)
+            # Simple approach: use the probability of the minority class as anomaly score
+            class_0_count = (df[target_col] == 0).sum()
+            class_1_count = (df[target_col] == 1).sum()
+            majority_prob = class_0_count / len(df) if class_0_count > class_1_count else class_1_count / len(df)
+            anomaly_scores = np.full(len(df), 1.0 - majority_prob)
+            # For labeled data, compute z-scores on numeric features
+            numeric_cols_inner = df.select_dtypes(include=[np.number]).columns.tolist()
+            if numeric_cols_inner:
+                z_scores = _rolling_zscore(df[numeric_cols_inner[0]], window=window_size)
+            else:
+                z_scores = _rolling_zscore(df.iloc[:, 0], window=window_size)
+            isolation_scores = np.full(len(df), 0.5)
+        # If not binary, falls through to unsupervised handling below (anomaly_scores stays None)
+
+    # Unsupervised handling for non-binary targets or no target
+    if anomaly_scores is None:
+        if numeric_cols:
+            feature_data = df[numeric_cols[0]]
+        else:
+            feature_data = df.iloc[:, 0]
+        z_scores = _rolling_zscore(feature_data, window=window_size)
+        iqr_dev = _iqr_deviation(feature_data, window=window_size)
         combined = (z_scores + iqr_dev) / 2.0
         anomaly_scores = combined.clip(0, 1)
-        
-        # IsolationForest blending
-        if len(df) > 5:
-            iso = IsolationForest(
-                n_estimators=50, max_samples="auto", random_state=42, contamination="auto"
-            )
-            iso_scores = iso.fit_predict(feature_data)
-            iso_decision = iso.decision_function(feature_data)
-            # Normalize IsolationForest scores to [0, 1]
-            iso_min, iso_max = iso_scores.min(), iso_scores.max()
-            if iso_max - iso_min > 0:
-                iso_norm = (iso - iso_min) / (iso_max - iso_min)
-            else:
-                iso_norm = np.full(len(df), 0.5)
-            # Blend: 70% rolling, 30% isolation
-            anomaly_scores = 0.7 * anomaly_scores + 0.3 * iso_norm
-            anomaly_scores = anomaly_scores.clip(0, 1)
-        else:
-            iso_norm = np.full(len(df), 0.5)
+        isolation_scores = np.full(len(df), 0.5)
 
-    # Build result dataframe aligned with input
+    # Build result dictionary
     result = {
         "anomaly_scores": anomaly_scores,
-        "z_scores": _rolling_zscore(df[numeric_cols[0]] if numeric_cols else df.iloc[:, 0], window=window_size).tolist()
-        if target_col is None or target_col not in df.columns
-        else _rolling_zscore(df.iloc[:, 0], window=window_size).tolist(),
-        "iqr_deviations": _iqr_deviation(df[numeric_cols[0]] if numeric_cols else df.iloc[:, 0], window=window_size).tolist()
-        if target_col is None or target_col not in df.columns
-        else _iqr_deviation(df.iloc[:, 0], window=window_size).tolist(),
-        "isolation_scores": iso_norm.tolist() if target_col is None or target_col not in df.columns else [0.5] * len(df),
+        "z_scores": z_scores.tolist() if hasattr(z_scores, "tolist") else list(z_scores),
+        "iqr_deviations": iqr_dev.tolist() if hasattr(iqr_dev, "tolist") else list(iqr_dev),
+        "isolation_scores": isolation_scores.tolist() if hasattr(isolation_scores, "tolist") else list(isolation_scores),
         "method": "adaptive_baseline",
         "score_column": score_column,
         "window_size": window_size,
