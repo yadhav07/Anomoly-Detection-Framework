@@ -330,21 +330,36 @@ def render_layer5_ui(
         )
         if st.button("🔍 Run Drift Detection", key="btn_l5_drift"):
             with st.spinner("Running Evidently AI & statistical tests (KS, Chi-Square, PSI)..."):
+                # Clean data: replace inf with NaN, then fill NaN with column median
+                clean_df = df.copy()
+                for col in clean_df.select_dtypes(include=[np.number]).columns:
+                    clean_df[col] = clean_df[col].replace([np.inf, -np.inf], np.nan)
+                    if clean_df[col].isna().any():
+                        clean_df[col] = clean_df[col].fillna(clean_df[col].median())
+
                 eval_cols = [
                     c
-                    for c in df.columns
-                    if c != session.get("target_col") and not pd.api.types.is_datetime64_any_dtype(df[c])
+                    for c in clean_df.select_dtypes(include=[np.number]).columns
+                    if c != session.get("target_col")
+                    and clean_df[c].notna().all()
+                    and np.isfinite(clean_df[c]).all()
                 ][:6]
+
+                if not eval_cols:
+                    st.warning("No valid numeric columns found for drift detection after cleaning.")
+                    return
+
                 if drift_mode == "Simulate Shifted Inference Batch":
-                    ref_df = df[eval_cols].copy()
-                    cur_df = df[eval_cols].copy()
+                    ref_df = clean_df[eval_cols].copy()
+                    cur_df = clean_df[eval_cols].copy()
                     for col in cur_df.select_dtypes(include=[np.number]).columns:
                         std_val = float(cur_df[col].std() or 1.0)
-                        cur_df[col] = cur_df[col] + shift_factor * std_val
+                        if std_val > 0:
+                            cur_df[col] = cur_df[col] + shift_factor * std_val
                 else:
-                    split_idx = max(1, int(len(df) * 0.7))
-                    ref_df = df[eval_cols].iloc[:split_idx].copy()
-                    cur_df = df[eval_cols].iloc[split_idx:].copy()
+                    split_idx = max(1, int(len(clean_df) * 0.7))
+                    ref_df = clean_df[eval_cols].iloc[:split_idx].copy()
+                    cur_df = clean_df[eval_cols].iloc[split_idx:].copy()
 
                 html_path = pipe.workspace_dir / "drift_reports" / "evidently_ui_report.html"
                 report = pipe.drift_detector.detect_drift(
