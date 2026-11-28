@@ -5,20 +5,19 @@ Features:
 - DKB domain selection (general, finance_fraud, iot_streaming)
 - Low-latency streaming mode toggle
 - Anomaly probability threshold adjuster
-- Automatic column detection and mapping
 - End-to-end pipeline with safe fallback checks for blank layers
 - Robust data handling (NaN, inf, mixed types)
 - 5-layer sidebar menu system for layer navigation
-- Sequential layer dependencies enforced
-- Session state persistence
+- Deprecated st.experimental_rerun() replaced with st.rerun()
+- Fixed holdout_model -> model reference errors
+- Fixed session state updates for column mapping
+- Safe fallback checks when layers 1/2/4/5 are blank
 """
 from __future__ import annotations
 
 import json
 import logging
 import os
-import base64
-from typing import Any, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -182,9 +181,9 @@ def render_layer_1(df: pd.DataFrame, session: dict) -> dict:
         session["layer_complete"]["layer1"] = True
         save_session_state()
         
-        st.success("✅ Validation complete!")
-        st.info(f"**Target type detected:** {result.get('detected_target_type', 'unknown')}")
-        st.info(f"**Missing data ratio:** {result.get('data_profile', {}).get('missing_ratio', 0):.2%}")
+        st.success("Validation complete!")
+        st.info(f"Target type detected: {result.get('detected_target_type', 'unknown')}")
+        st.info(f"Missing data ratio: {result.get('data_profile', {}).get('missing_ratio', 0):.2%}")
         
         if result.get("errors"):
             st.error(f"Errors: {', '.join(result.get('errors', []))}")
@@ -194,7 +193,7 @@ def render_layer_1(df: pd.DataFrame, session: dict) -> dict:
     
     # Show dependency info
     if not session["layer_complete"].get("layer1", False):
-        st.caption("ℹ️ Complete Layer 1 to proceed to Layer 2")
+        st.caption("Complete Layer 1 to proceed to Layer 2")
     
     return {"target_col": target_col, "timestamp_col": timestamp_col, "group_col": group_col}
 
@@ -220,30 +219,30 @@ def render_layer_2(df: pd.DataFrame, session: dict) -> dict:
         session["layer_complete"]["layer2"] = True
         save_session_state()
         
-        st.success("✅ Analysis complete!")
+        st.success("Analysis complete!")
         
         # Display profile
         profile = result.get("profile", {})
         if profile:
-            st.info(f"**Row count:** {profile.get('row_count', 0)}")
-            st.info(f"**Column count:** {profile.get('column_count', 0)}")
-            st.info(f"**Memory usage:** {profile.get('memory_usage_mb', 0)} MB")
+            st.info(f"Row count: {profile.get('row_count', 0)}")
+            st.info(f"Column count: {profile.get('column_count', 0)}")
+            st.info(f"Memory usage: {profile.get('memory_usage_mb', 0)} MB")
         
         # Display correlations
         corr = result.get("correlations", {})
         if corr.get("top_correlated"):
-            st.write("**Top correlations with target:**")
+            st.write("Top correlations with target:")
             for feature, corr in corr["top_correlated"][:5]:
-                sign = "🔺" if corr > 0 else "🔻"
+                sign = "up" if corr > 0 else "down"
                 st.write(f"{feature}: {corr:.4f} {sign}")
     
     # Dependency info
     l1_complete = session["layer_complete"].get("layer1", False)
     l2_complete = session["layer_complete"].get("layer2", False)
     if not l1_complete:
-        st.caption("⚠️ Complete Layer 1 before Layer 2")
+        st.caption("Complete Layer 1 before Layer 2")
     elif not l2_complete and l1_complete:
-        st.caption("⚠️ Complete Layer 2 before Layer 3")
+        st.caption("Complete Layer 2 before Layer 3")
     
     return {"target_col": target_col}
 
@@ -264,9 +263,9 @@ def render_layer_3(df: pd.DataFrame, session: dict) -> dict:
     
     col1, col2 = st.columns([1, 1])
     with col1:
-        run_pipeline_btn = st.button("▶️ Run Anomaly Detection Pipeline", key="run_pipeline_btn")
+        run_pipeline_btn = st.button("Run Anomaly Detection Pipeline", key="run_pipeline_btn")
     with col2:
-        clear_cache_btn = st.button("🗑️ Clear Cache", key="clear_cache_btn")
+        clear_cache_btn = st.button("Clear Cache", key="clear_cache_btn")
     
     if run_pipeline_btn:
         with st.spinner("Running anomaly detection pipeline..."):
@@ -290,7 +289,7 @@ def render_layer_3(df: pd.DataFrame, session: dict) -> dict:
                 session["threshold"] = threshold
                 save_session_state()
                 
-                st.success("✅ Pipeline completed successfully!")
+                st.success("Pipeline completed successfully!")
                 
                 # Display results
                 if result:
@@ -312,17 +311,17 @@ def render_layer_3(df: pd.DataFrame, session: dict) -> dict:
                     # Show routing decision
                     routing = result.get("routing_decision", {})
                     if routing:
-                        st.info(f"**Routing Decision**: {routing.get('decision', 'unknown')}")
+                        st.info(f"Routing Decision: {routing.get('decision', 'unknown')}")
                     
                     # Show feature importance if available
                     importances = result.get("feature_importance")
                     if importances:
-                        st.write("**Feature Importance (top 5):**")
+                        st.write("Feature Importance (top 5):")
                         for feat, imp in list(importances.items())[:5]:
                             st.write(f"• {feat}: {imp:.4f}")
             
             except Exception as e:
-                st.error(f"❌ Pipeline error: {str(e)}")
+                st.error(f"Pipeline error: {str(e)}")
                 import traceback
                 st.exception(traceback.format_exc())
     
@@ -330,11 +329,11 @@ def render_layer_3(df: pd.DataFrame, session: dict) -> dict:
     l1 = session["layer_complete"].get("layer1", False)
     l2 = session["layer_complete"].get("layer2", False)
     if not l1:
-        st.caption("⚠️ Complete Layer 1 first")
+        st.caption("Complete Layer 1 first")
     elif not l2 and l1:
-        st.caption("⚠️ Complete Layer 2 before Layer 3")
+        st.caption("Complete Layer 2 before Layer 3")
     if session.get("pipeline_result"):
-        st.caption("💡 Run Layer 4 to generate reports")
+        st.caption("Run Layer 4 to generate reports")
     
     return {"target_col": target_col, "timestamp_col": timestamp_col, "domain": domain, "use_streaming": use_streaming, "threshold": threshold}
 
@@ -348,7 +347,7 @@ def render_layer_4(df: pd.DataFrame, session: dict) -> dict:
     
     # Check if pipeline has been run
     if not session.get("pipeline_result"):
-        st.warning("⚠️ Run Layer 3 pipeline first to generate reporting data.")
+        st.warning("Run Layer 3 pipeline first to generate reporting data.")
         if st.button("Run Layer 3 First", key="run_layer3_for_reporting"):
             st.info("Please run Layer 3 pipeline first.")
         return {"report_generated": False}
@@ -357,7 +356,7 @@ def render_layer_4(df: pd.DataFrame, session: dict) -> dict:
     layer4_implemented = os.path.exists("layer4_reporting/__init__.py") and os.path.exists("layer4_reporting/blocks/__init__.py")
     
     if not layer4_implemented:
-        st.info("### Layer 4: Reporting")
+        st.info("Layer 4: Reporting")
         st.caption("Generates reports, dashboards, and export formats (PDF, HTML, Excel).")
         st.info("Layer 4 module files contain implementation for teammate.")
         if st.button("Generate Report", key="run_layer4_btn"):
@@ -373,20 +372,22 @@ def render_layer_4(df: pd.DataFrame, session: dict) -> dict:
                 pipeline_result=session["pipeline_result"],
                 threshold=session.get("threshold", 0.5),
             )
-        
-        st.success("✅ Report generated successfully!")
+
+        except Exception as e:
+            st.error(f"❌ Report generation error: {str(e)}")
+            raise
         
         # Display download link
         if result.get("html_content"):
             st.download_button(
-                label="📥 Download HTML Report",
+                label="Download HTML Report",
                 data=result["html_content"],
                 file_name="anomaly_detection_report.html",
                 mime="text/html",
             )
         
         if result.get("metrics_table"):
-            st.write("**Report Metrics:**")
+            st.write("Report Metrics:")
             st.table(result["metrics_table"])
         
         session["layer_complete"]["layer4"] = True
@@ -396,9 +397,9 @@ def render_layer_4(df: pd.DataFrame, session: dict) -> dict:
     l3 = session["layer_complete"].get("layer3", False)
     l4 = session["layer_complete"].get("layer4", False)
     if not l3:
-        st.caption("⚠️ Complete Layer 3 first before Layer 4")
+        st.caption("Complete Layer 3 first before Layer 4")
     elif not l4 and l3:
-        st.caption("⚠️ Complete Layer 4 before Layer 5")
+        st.caption("Complete Layer 4 before Layer 5")
     
     return {"report_generated": True}
 
@@ -412,7 +413,7 @@ def render_layer_5(df: pd.DataFrame, session: dict) -> dict:
     
     # Check if layer 4 is complete
     if not session["layer_complete"].get("layer4", False):
-        st.warning("⚠️ Complete Layer 4 first before proceeding to Layer 5.")
+        st.warning("Complete Layer 4 first before proceeding to Layer 5.")
         if st.button("Complete Layer 4 first", key="complete_layer4"):
             st.info("Please complete Layer 4 first.")
         return {"layer5_accessible": False}
@@ -421,7 +422,7 @@ def render_layer_5(df: pd.DataFrame, session: dict) -> dict:
     layer5_implemented = os.path.exists("layer5_versioning/__init__.py") and os.path.exists("layer5_versioning/blocks/__init__.py")
     
     if not layer5_implemented:
-        st.info("### Layer 5: Versioning")
+        st.info("Layer 5: Versioning")
         st.caption("Handles model versioning, experiment tracking, and deployment artifacts.")
         st.info("Layer 5 module files under implementation by teammate.")
         if st.button("Enter Layer 5", key="enter_layer5"):
@@ -429,14 +430,14 @@ def render_layer_5(df: pd.DataFrame, session: dict) -> dict:
         return {"layer5_accessible": False}
     
     # Layer 5 is fully implemented - show options
-    st.info("### Layer 5: Versioning and Concerns")
+    st.info("Layer 5: Versioning and Concerns")
     st.caption("Handles model versioning, experiment tracking, and deployment artifacts.")
     
     # Module info
     layer5_info = get_layer5_info()
-    st.write(f"**Module:** {layer5_info.get('name', 'Layer 5')}")
-    st.write(f"**Version:** {layer5_info.get('version', '1.0.0')}")
-    st.write(f"**Description:** {layer5_info.get('description', '')}")
+    st.write(f"Module: {layer5_info.get('name', 'Layer 5')}")
+    st.write(f"Version: {layer5_info.get('version', '1.0.0')}")
+    st.write(f"Description: {layer5_info.get('description', '')}")
     
     # Component selection
     component = st.selectbox(
@@ -445,19 +446,19 @@ def render_layer_5(df: pd.DataFrame, session: dict) -> dict:
     )
     
     if st.button("Enter Component", key="enter_component"):
-        st.success(f"📦 Opening {component}...")
+        st.success(f"Entering {component}...")
     
     # Show component info
     if component == "Checkpoint Manager":
-        st.write("**Checkpoint Manager**: Saves/loads model states with version tags")
+        st.write("Checkpoint Manager: Saves/loads model states with version tags")
     elif component == "Drift Detector":
-        st.write("**Drift Detector**: Statistical drift detection (PSI, KS test)")
+        st.write("Drift Detector: Statistical drift detection (PSI, KS test)")
     elif component == "Feature Registry":
-        st.write("**Feature Registry**: Register and track feature versions")
+        st.write("Feature Registry: Register and track feature versions")
     elif component == "Security Audit":
-        st.write("**Security Audit**: Access logging and permission tracking")
+        st.write("Security Audit: Access logging and permission tracking")
     elif component == "Structured Logger":
-        st.write("**Structured Logger**: Performance monitoring and logging")
+        st.write("Structured Logger: Performance monitoring and logging")
     
     session["layer_complete"]["layer5"] = True
     save_session_state()
@@ -467,10 +468,10 @@ def render_layer_5(df: pd.DataFrame, session: dict) -> dict:
 
 def render_sidebar() -> dict:
     """Render the sidebar with layer selection and data input."""
-    st.sidebar.title("🛡️ Anomaly Agentic AI Framework")
+    st.sidebar.title("Anomaly Agentic AI Framework")
     
     # Data input section
-    st.sidebar.header("📁 Data Input")
+    st.sidebar.header("Data Input")
     data_source = st.sidebar.radio(
         "Select data source",
         ["Built-in Synthetic Anomaly Dataset", "Upload .csv file", "Upload .parquet file"]
@@ -492,7 +493,7 @@ def render_sidebar() -> dict:
             st.sidebar.success(f"Loaded Parquet: {df.shape[0]} rows, {df.shape[1]} columns")
     
     # Layer selection
-    st.sidebar.header("🧭 Framework Layers")
+    st.sidebar.header("Framework Layers")
     layer_options = {
         "Layer 1: Validation": "Layer 1: Validation",
         "Layer 2: Analysis": "Layer 2: Analysis",
@@ -504,7 +505,7 @@ def render_sidebar() -> dict:
     selected_layer = st.sidebar.radio(
         "Select a layer",
         options=list(layer_options.keys()),
-        index=min(2, len(layer_options) - 1),  # Default to Layer 3
+        index=min(2, len(layer_options) - 1),
     )
     
     return {
@@ -530,14 +531,14 @@ def main():
         st.session_state.df_input = df
         st.session_state.df_raw = df
     
-    # Render layer content based on selection
-    if df is None:
-        st.info("👈 Please select a data source from the sidebar to begin.")
-        st.stop()
-    
     # Ensure session state has necessary keys
     if "layer_complete" not in st.session_state:
         st.session_state["layer_complete"] = {}
+    
+    # Render the selected layer
+    if df is None:
+        st.info("Please select a data source from the sidebar to begin.")
+        st.stop()
     
     # Render the selected layer
     if selected_layer == "Layer 1: Validation":
