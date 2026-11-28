@@ -40,7 +40,8 @@ st.set_page_config(
 )
 
 # Custom CSS
-st.markdown("""
+st.markdown(
+    """
 <style>
     .stSelectbox [data-baseweb="select"] > div {
         height: 3rem;
@@ -55,7 +56,9 @@ st.markdown("""
         border-radius: 0.5rem;
     }
 </style>
-""", unsafe_allow_html=True)
+""",
+    unsafe_allow_html=True,
+)
 
 
 def init_session_state():
@@ -159,14 +162,44 @@ def render_layer_1(df: pd.DataFrame, session: dict) -> dict:
     
     # Validation controls
     with st.expander("Validation Options", expanded=True):
-        target_col = st.text_input("Target column (anomaly flag)", value=session.get("target_col", ""))
-        timestamp_col = st.text_input("Timestamp column (optional)", value=session.get("timestamp_col", ""))
-        group_col = st.text_input("Group/Device ID column (optional)", value=session.get("group_col", ""))
+        # Initialize from session state, fall back to empty
+        target_col = session.get("target_col", "")
+        timestamp_col = session.get("timestamp_col", "")
+        group_col = session.get("group_col", "")
+        
+        # Dynamically suggest columns from dataframe
+        df_columns = list(df.columns) if df is not None else []
+        
+        # Use selectbox with dynamic columns, preserving session state selection
+        if df_columns:
+            target_col = st.selectbox(
+                "Target column (anomaly flag)", 
+                df_columns, 
+                df_columns.index(target_col) if target_col in df_columns else 0,
+                help="Select the binary anomaly flag column"
+            )
+            timestamp_col = st.selectbox(
+                "Timestamp column (optional)", 
+                [""] + df_columns, 
+                0 if timestamp_col not in df_columns else (df_columns.index(timestamp_col) + 1 if timestamp_col else 0),
+                help="Select timestamp column or leave empty"
+            )
+            group_col = st.selectbox(
+                "Group/Device ID column (optional)", 
+                [""] + df_columns, 
+                0 if group_col not in df_columns else (df_columns.index(group_col) + 1 if group_col else 0),
+                help="Select group/ID column or leave empty"
+            )
+        else:
+            # No columns yet - use text inputs as fallback
+            target_col = st.text_input("Target column (anomaly flag)", value=target_col)
+            timestamp_col = st.text_input("Timestamp column (optional)", value=timestamp_col)
+            group_col = st.text_input("Group/Device ID column (optional)", value=group_col)
     
     if st.button("Run Validation", key="run_layer1_btn"):
         # Run validation
         with st.spinner("Validating data..."):
-            result = layer1_validate.validate_upload(
+            result = layer1_validate(
                 df,
                 target_col=target_col or None,
                 timestamp_col=timestamp_col or None,
@@ -224,16 +257,16 @@ def render_layer_2(df: pd.DataFrame, session: dict) -> dict:
         # Display profile
         profile = result.get("profile", {})
         if profile:
-            st.info(f"Row count: {profile.get('row_count', 0)}")
-            st.info(f"Column count: {profile.get('column_count', 0)}")
-            st.info(f"Memory usage: {profile.get('memory_usage_mb', 0)} MB")
+            st.info(f"**Row count:** {profile.get('row_count', 0)}")
+            st.info(f"**Column count:** {profile.get('column_count', 0)}")
+            st.info(f"**Memory usage:** {profile.get('memory_usage_mb', 0)} MB")
         
         # Display correlations
         corr = result.get("correlations", {})
         if corr.get("top_correlated"):
-            st.write("Top correlations with target:")
+            st.write("**Top correlations with target:**")
             for feature, corr in corr["top_correlated"][:5]:
-                sign = "up" if corr > 0 else "down"
+                sign = "🔺" if corr > 0 else "🔻"
                 st.write(f"{feature}: {corr:.4f} {sign}")
     
     # Dependency info
@@ -263,9 +296,9 @@ def render_layer_3(df: pd.DataFrame, session: dict) -> dict:
     
     col1, col2 = st.columns([1, 1])
     with col1:
-        run_pipeline_btn = st.button("Run Anomaly Detection Pipeline", key="run_pipeline_btn")
+        run_pipeline_btn = st.button("▶️ Run Anomaly Detection Pipeline", key="run_pipeline_btn")
     with col2:
-        clear_cache_btn = st.button("Clear Cache", key="clear_cache_btn")
+        clear_cache_btn = st.button("🗑️ Clear Cache", key="clear_cache_btn")
     
     if run_pipeline_btn:
         with st.spinner("Running anomaly detection pipeline..."):
@@ -289,7 +322,7 @@ def render_layer_3(df: pd.DataFrame, session: dict) -> dict:
                 session["threshold"] = threshold
                 save_session_state()
                 
-                st.success("Pipeline completed successfully!")
+                st.success("✅ Pipeline completed successfully!")
                 
                 # Display results
                 if result:
@@ -311,17 +344,17 @@ def render_layer_3(df: pd.DataFrame, session: dict) -> dict:
                     # Show routing decision
                     routing = result.get("routing_decision", {})
                     if routing:
-                        st.info(f"Routing Decision: {routing.get('decision', 'unknown')}")
+                        st.info(f"**Routing Decision**: {routing.get('decision', 'unknown')}")
                     
                     # Show feature importance if available
                     importances = result.get("feature_importance")
                     if importances:
-                        st.write("Feature Importance (top 5):")
+                        st.write("**Feature Importance (top 5):**")
                         for feat, imp in list(importances.items())[:5]:
                             st.write(f"• {feat}: {imp:.4f}")
             
             except Exception as e:
-                st.error(f"Pipeline error: {str(e)}")
+                st.error(f"❌ Pipeline error: {str(e)}")
                 import traceback
                 st.exception(traceback.format_exc())
     
@@ -333,7 +366,7 @@ def render_layer_3(df: pd.DataFrame, session: dict) -> dict:
     elif not l2 and l1:
         st.caption("Complete Layer 2 before Layer 3")
     if session.get("pipeline_result"):
-        st.caption("Run Layer 4 to generate reports")
+        st.caption("💡 Run Layer 4 to generate reports")
     
     return {"target_col": target_col, "timestamp_col": timestamp_col, "domain": domain, "use_streaming": use_streaming, "threshold": threshold}
 
@@ -347,7 +380,7 @@ def render_layer_4(df: pd.DataFrame, session: dict) -> dict:
     
     # Check if pipeline has been run
     if not session.get("pipeline_result"):
-        st.warning("Run Layer 3 pipeline first to generate reporting data.")
+        st.warning("⚠️ Run Layer 3 pipeline first to generate reporting data.")
         if st.button("Run Layer 3 First", key="run_layer3_for_reporting"):
             st.info("Please run Layer 3 pipeline first.")
         return {"report_generated": False}
@@ -356,7 +389,7 @@ def render_layer_4(df: pd.DataFrame, session: dict) -> dict:
     layer4_implemented = os.path.exists("layer4_reporting/__init__.py") and os.path.exists("layer4_reporting/blocks/__init__.py")
     
     if not layer4_implemented:
-        st.info("Layer 4: Reporting")
+        st.info("### Layer 4: Reporting")
         st.caption("Generates reports, dashboards, and export formats (PDF, HTML, Excel).")
         st.info("Layer 4 module files contain implementation for teammate.")
         if st.button("Generate Report", key="run_layer4_btn"):
@@ -372,26 +405,28 @@ def render_layer_4(df: pd.DataFrame, session: dict) -> dict:
                 pipeline_result=session["pipeline_result"],
                 threshold=session.get("threshold", 0.5),
             )
-
+        
         except Exception as e:
             st.error(f"❌ Report generation error: {str(e)}")
             raise
-        
-        # Display download link
-        if result.get("html_content"):
-            st.download_button(
-                label="Download HTML Report",
-                data=result["html_content"],
-                file_name="anomaly_detection_report.html",
-                mime="text/html",
-            )
-        
-        if result.get("metrics_table"):
-            st.write("Report Metrics:")
-            st.table(result["metrics_table"])
-        
-        session["layer_complete"]["layer4"] = True
-        save_session_state()
+    
+    st.success("Report generated successfully!")
+    
+    # Display download link
+    if result.get("html_content"):
+        st.download_button(
+            label="Download HTML Report",
+            data=result["html_content"],
+            file_name="anomaly_detection_report.html",
+            mime="text/html",
+        )
+    
+    if result.get("metrics_table"):
+        st.write("**Report Metrics:**")
+        st.table(result["metrics_table"])
+    
+    session["layer_complete"]["layer4"] = True
+    save_session_state()
     
     # Dependency info
     l3 = session["layer_complete"].get("layer3", False)
@@ -413,7 +448,7 @@ def render_layer_5(df: pd.DataFrame, session: dict) -> dict:
     
     # Check if layer 4 is complete
     if not session["layer_complete"].get("layer4", False):
-        st.warning("Complete Layer 4 first before proceeding to Layer 5.")
+        st.warning("⚠️ Complete Layer 4 first before proceeding to Layer 5.")
         if st.button("Complete Layer 4 first", key="complete_layer4"):
             st.info("Please complete Layer 4 first.")
         return {"layer5_accessible": False}
@@ -422,7 +457,7 @@ def render_layer_5(df: pd.DataFrame, session: dict) -> dict:
     layer5_implemented = os.path.exists("layer5_versioning/__init__.py") and os.path.exists("layer5_versioning/blocks/__init__.py")
     
     if not layer5_implemented:
-        st.info("Layer 5: Versioning")
+        st.info("### Layer 5: Versioning")
         st.caption("Handles model versioning, experiment tracking, and deployment artifacts.")
         st.info("Layer 5 module files under implementation by teammate.")
         if st.button("Enter Layer 5", key="enter_layer5"):
@@ -430,18 +465,18 @@ def render_layer_5(df: pd.DataFrame, session: dict) -> dict:
         return {"layer5_accessible": False}
     
     # Layer 5 is fully implemented - show options
-    st.info("Layer 5: Versioning and Concerns")
+    st.info("### Layer 5: Versioning and Concerns")
     st.caption("Handles model versioning, experiment tracking, and deployment artifacts.")
     
     # Module info
     layer5_info = get_layer5_info()
-    st.write(f"Module: {layer5_info.get('name', 'Layer 5')}")
-    st.write(f"Version: {layer5_info.get('version', '1.0.0')}")
-    st.write(f"Description: {layer5_info.get('description', '')}")
+    st.write(f"**Module:** {layer5_info.get('name', 'Layer 5')}")
+    st.write(f"**Version:** {layer5_info.get('version', '1.0.0')}")
+    st.write(f"**Description:** {layer5_info.get('description', '')}")
     
     # Component selection
     component = st.selectbox(
-        "Select component",
+        "Select component", 
         ["Checkpoint Manager", "Drift Detector", "Feature Registry", "Security Audit", "Structured Logger"]
     )
     
@@ -450,15 +485,15 @@ def render_layer_5(df: pd.DataFrame, session: dict) -> dict:
     
     # Show component info
     if component == "Checkpoint Manager":
-        st.write("Checkpoint Manager: Saves/loads model states with version tags")
+        st.write("**Checkpoint Manager**: Saves/loads model states with version tags")
     elif component == "Drift Detector":
-        st.write("Drift Detector: Statistical drift detection (PSI, KS test)")
+        st.write("**Drift Detector**: Statistical drift detection (PSI, KS test)")
     elif component == "Feature Registry":
-        st.write("Feature Registry: Register and track feature versions")
+        st.write("**Feature Registry**: Register and track feature versions")
     elif component == "Security Audit":
-        st.write("Security Audit: Access logging and permission tracking")
+        st.write("**Security Audit**: Access logging and permission tracking")
     elif component == "Structured Logger":
-        st.write("Structured Logger: Performance monitoring and logging")
+        st.write("**Structured Logger**: Performance monitoring and logging")
     
     session["layer_complete"]["layer5"] = True
     save_session_state()
@@ -468,10 +503,10 @@ def render_layer_5(df: pd.DataFrame, session: dict) -> dict:
 
 def render_sidebar() -> dict:
     """Render the sidebar with layer selection and data input."""
-    st.sidebar.title("Anomaly Agentic AI Framework")
+    st.sidebar.title("🛡️ Anomaly Agentic AI Framework")
     
     # Data input section
-    st.sidebar.header("Data Input")
+    st.sidebar.header("📁 Data Input")
     data_source = st.sidebar.radio(
         "Select data source",
         ["Built-in Synthetic Anomaly Dataset", "Upload .csv file", "Upload .parquet file"]
@@ -493,7 +528,7 @@ def render_sidebar() -> dict:
             st.sidebar.success(f"Loaded Parquet: {df.shape[0]} rows, {df.shape[1]} columns")
     
     # Layer selection
-    st.sidebar.header("Framework Layers")
+    st.sidebar.header("🧭 Framework Layers")
     layer_options = {
         "Layer 1: Validation": "Layer 1: Validation",
         "Layer 2: Analysis": "Layer 2: Analysis",
@@ -505,7 +540,7 @@ def render_sidebar() -> dict:
     selected_layer = st.sidebar.radio(
         "Select a layer",
         options=list(layer_options.keys()),
-        index=min(2, len(layer_options) - 1),
+        index=min(2, len(layer_options) - 1),  # Default to Layer 3
     )
     
     return {
@@ -537,7 +572,7 @@ def main():
     
     # Render the selected layer
     if df is None:
-        st.info("Please select a data source from the sidebar to begin.")
+        st.info("👈 Please select a data source from the sidebar to begin.")
         st.stop()
     
     # Render the selected layer
