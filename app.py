@@ -14,6 +14,7 @@ Features:
 - Safe fallback checks when layers 1/2/4/5 are blank
 - Results persist across layer switches
 - Move to next layer buttons
+- Layer 5 fully integrated with MLflow, checkpoints, drift detection, feature registry, logging, security
 """
 from __future__ import annotations
 
@@ -33,6 +34,7 @@ from layer3_modelling.pipeline import run_pipeline
 from layer4_reporting.blocks.html_report_builder import HTMLReportBuilder
 from layer4_reporting.blocks.pipeline import ReportingPipeline, run_reporting_pipeline
 from layer5_versioning import get_module_info as get_layer5_info
+from layer5_versioning.ui import create_ui_pipeline, render_layer5_ui, record_pipeline_run
 
 # Page configuration
 st.set_page_config(
@@ -79,6 +81,9 @@ def init_session_state():
         "eda_report": None,
         "layer_complete": {},  # Track which layers user has completed
         "selected_layer": "Layer 1: Validation",
+        "layer5_summary": None,
+        "layer5_drift_report": None,
+        "layer5_crash_demo": None,
         "session_id": str(np.random.randint(10000, 99999)),
     }
     for key, default in defaults.items():
@@ -96,11 +101,13 @@ def save_session_state():
 
 
 def load_session_state():
-    """Load session state from file."""
+    """Load session state from file - only load keys not already in session state to preserve navigation."""
     try:
         with open("session_state.json", "r") as f:
             data = json.load(f)
-            st.session_state.update(data)
+            for key, value in data.items():
+                if key not in st.session_state:
+                    st.session_state[key] = value
     except (FileNotFoundError, json.JSONDecodeError):
         init_session_state()
 
@@ -535,11 +542,18 @@ def render_layer_4(df: pd.DataFrame, session: dict) -> dict:
 
 
 def render_layer_5(df: pd.DataFrame, session: dict) -> dict:
-    """Render Layer 5: Versioning."""
+    """Render Layer 5: Versioning and Concerns - Full implementation per PDF plan."""
     st.sidebar.success("✅ Layer 5: Versioning" if session["layer_complete"].get("layer5") else "📦 Layer 5: Versioning")
     
     st.info("### Layer 5: Versioning and Concerns")
-    st.caption("Handles model versioning, experiment tracking, and deployment artifacts.")
+    st.caption("AI Flow Tracking, Check Points, Drift Detection, Structured Logging, Feature Registry, and Local Security.")
+    
+    # Initialize Layer 5 pipeline
+    try:
+        pipe = create_ui_pipeline()
+    except Exception as e:
+        st.error(f"Failed to initialize Layer 5 pipeline: {e}")
+        return {"layer5_accessible": False}
     
     # Check if layer 4 is complete
     if not session["layer_complete"].get("layer4", False):
@@ -548,52 +562,12 @@ def render_layer_5(df: pd.DataFrame, session: dict) -> dict:
             st.info("Please complete Layer 4 first.")
         return {"layer5_accessible": False}
     
-    # Check if Layer 5 module is implemented
-    layer5_implemented = os.path.exists("layer5_versioning/__init__.py") and os.path.exists("layer5_versioning/blocks/__init__.py")
-    
-    if not layer5_implemented:
-        st.info("### Layer 5: Versioning")
-        st.caption("Handles model versioning, experiment tracking, and deployment artifacts.")
-        st.info("Layer 5 module files under implementation by teammate.")
-        if st.button("Enter Layer 5", key="enter_layer5"):
-            st.info("Layer 5 versioning module under implementation.")
-        return {"layer5_accessible": False}
-    
-    # Layer 5 is fully implemented - show options
-    st.info("### Layer 5: Versioning and Concerns")
-    st.caption("Handles model versioning, experiment tracking, and deployment artifacts.")
-    
-    # Module info
-    layer5_info = get_layer5_info()
-    st.write(f"**Module:** {layer5_info.get('name', 'Layer 5')}")
-    st.write(f"**Version:** {layer5_info.get('version', '1.0.0')}")
-    st.write(f"**Description:** {layer5_info.get('description', '')}")
-    
-    # Component selection
-    component = st.selectbox(
-        "Select component", 
-        ["Checkpoint Manager", "Drift Detector", "Feature Registry", "Security Audit", "Structured Logger"]
-    )
-    
-    if st.button("Enter Component", key="enter_component"):
-        st.success(f"Entering {component}...")
-    
-    # Show component info
-    if component == "Checkpoint Manager":
-        st.write("**Checkpoint Manager**: Saves/loads model states with version tags")
-    elif component == "Drift Detector":
-        st.write("**Drift Detector**: Statistical drift detection (PSI, KS test)")
-    elif component == "Feature Registry":
-        st.write("**Feature Registry**: Register and track feature versions")
-    elif component == "Security Audit":
-        st.write("**Security Audit**: Access logging and permission tracking")
-    elif component == "Structured Logger":
-        st.write("**Structured Logger**: Performance monitoring and logging")
+    # Render the full Layer 5 UI from ui.py
+    render_layer5_ui(pipe, df, session)
     
     session["layer_complete"]["layer5"] = True
     save_session_state()
     
-    # Move to next layer - this is the last layer, so just show completion
     st.info("🎉 Layer 5: Versioning complete! All layers finished.")
     
     return {"layer5_accessible": True}
