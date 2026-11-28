@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Anomaly Detection Report</title>
+  <style>
+    :root { --navy:#1f4b99; --blue:#2f80ed; --pink:#e53e65; --ink:#263238;
+      --muted:#68768a; --line:#dfe7f1; --paper:#ffffff; --bg:#f4f7fb; }
+    * { box-sizing:border-box; } body { margin:0; background:var(--bg);
+      color:var(--ink); font-family:Inter,Segoe UI,Arial,sans-serif; }
+    .page { max-width:1100px; margin:auto; padding:36px 24px 56px; }
+    .header { display:flex; align-items:center; gap:14px; margin-bottom:24px; }
+    .shield { width:42px; height:42px; border-radius:10px;
+      background:linear-gradient(135deg,#4dabf7,#2463d4); }
+    h1 { margin:0; color:#2d4f86; font-size:34px; }
+    .grid { display:grid; grid-template-columns:repeat(4,1fr); gap:14px; }
+    .card { background:var(--paper); border:1px solid var(--line);
+      border-radius:10px; padding:18px; box-shadow:0 2px 8px #1f4b9910; }
+    .metric { color:var(--muted); font-size:13px; } .value {
+      display:block; margin-top:8px; color:var(--navy); font-size:26px; font-weight:700; }
+    .wide { grid-column:1/-1; } h2 { color:var(--navy); margin:0 0 14px;
+      font-size:20px; }
+    table { width:100%; border-collapse:collapse; }
+    th { text-align:left; color:var(--muted); border-bottom:1px solid var(--line);
+      padding:10px; } td { border-bottom:1px solid #edf1f6; padding:10px;
+      font-size:14px; }
+    .badge { display:inline-block; border-radius:999px; background:#fff0f3;
+      color:#b62f51; padding:5px 9px; font-size:12px; font-weight:700; }
+    .narrative { line-height:1.65; } .footer { color:var(--muted);
+      text-align:right; margin-top:18px; font-size:12px; }
+    @media (max-width:700px) { .grid { grid-template-columns:1fr 1fr; }
+      h1 { font-size:26px; } }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header class="header"><div class="shield"></div><h1>Anomaly Detection Report</h1></header>
+    <section class="grid">
+      <div class="card"><span class="metric">Total records</span>
+        <span class="value">500</span></div>
+      <div class="card"><span class="metric">Anomalies</span>
+        <span class="value">448</span></div>
+      <div class="card"><span class="metric">Anomaly rate</span>
+        <span class="value">89.6%</span></div>
+      <div class="card"><span class="metric">Threshold</span>
+        <span class="value">0.50</span></div>
+      <div class="card wide"><h2>Executive summary</h2>
+        <p class="narrative">448 of 500 records were flagged at a probability threshold of 0.50. This represents an anomaly rate of 89.6%, which is high and warrants immediate investigation. The strongest contributing features were feature_3, feature_4, feature_1.</p>
+        <span class="badge">high and warrants immediate investigation</span></div>
+      <div class="card wide"><h2>Feature attribution</h2>
+        <table><thead><tr><th>Feature</th><th>Importance</th></tr></thead>
+        <tbody><tr><td>feature_0</td><td>0.998167</td></tr><tr><td>feature_1</td><td>1.005312</td></tr><tr><td>feature_2</td><td>0.979800</td></tr><tr><td>feature_3</td><td>1.046893</td></tr><tr><td>feature_4</td><td>1.025296</td></tr></tbody></table>
+      </div>
+      <div class="card wide"><h2>Anomaly results</h2>
+        <table><thead><tr><th>Row</th><th>Anomaly score</th><th>Status</th></tr></thead>
+        <tbody><tr><td>0</td><td>0.251580</td><td><span class="badge">Normal</span></td></tr><tr><td>1</td><td>0.485980</td><td><span class="badge">Normal</span></td></tr><tr><td>2</td><td>0.580260</td><td><span class="badge">Anomaly</span></td></tr><tr><td>3</td><td>0.544020</td><td><span class="badge">Anomaly</span></td></tr><tr><td>4</td><td>0.732280</td><td><span class="badge">Anomaly</span></td></tr><tr><td>5</td><td>0.552180</td><td><span class="badge">Anomaly</span></td></tr><tr><td>6</td><td>1.245080</td><td><span class="badge">Anomaly</span></td></tr><tr><td>7</td><td>0.921800</td><td><span class="badge">Anomaly</span></td></tr><tr><td>8</td><td>0.390300</td><td><span class="badge">Normal</span></td></tr><tr><td>9</td><td>0.564540</td><td><span class="badge">Anomaly</span></td></tr><tr><td>10</td><td>0.874900</td><td><span class="badge">Anomaly</span></td></tr><tr><td>11</td><td>0.926140</td><td><span class="badge">Anomaly</span></td></tr><tr><td>12</td><td>0.885660</td><td><span class="badge">Anomaly</span></td></tr><tr><td>13</td><td>0.553920</td><td><span class="badge">Anomaly</span></td></tr><tr><td>14</td><td>0.938680</td><td><span class="badge">Anomaly</span></td></tr><tr><td>15</td><td>0.634060</td><td><span class="badge">Anomaly</span></td></tr><tr><td>16</td><td>0.901740</td><td><span class="badge">Anomaly</span></td></tr><tr><td>17</td><td>0.411440</td><td><span class="badge">Normal</span></td></tr><tr><td>18</td><td>0.833220</td><td><span class="badge">Anomaly</span></td></tr><tr><td>19</td><td>0.789960</td><td><span class="badge">Anomaly</span></td></tr><tr><td>20</td><td>0.700780</td><td><span class="badge">Anomaly</span></td></tr><tr><td>21</td><td>1.203100</td><td><span class="badge">Anomaly</span></td></tr><tr><td>22</td><td>0.692080</td><td><span class="badge">Anomaly</span></td></tr><tr><td>23</td><td>0.731040</td><td><span class="badge">Anomaly</span></td></tr><tr><td>24</td><td>0.730760</td><td><span class="badge">Anomaly</span></td></tr><tr><td>25</td><td>1.047280</td><td><span class="badge">Anomaly</span></td></tr><tr><td>26</td><td>0.972480</td><td><span class="badge">Anomaly</span></td></tr><tr><td>27</td><td>0.682200</td><td><span class="badge">Anomaly</span></td></tr><tr><td>28</td><td>0.853320</td><td><span class="badge">Anomaly</span></td></tr><tr><td>29</td><td>0.674000</td><td><span class="badge">Anomaly</span></td></tr><tr><td>30</td><td>0.716860</td><td><span class="badge">Anomaly</span></td></tr><tr><td>31</td><td>0.622620</td><td><span class="badge">Anomaly</span></td></tr><tr><td>32</td><td>0.913280</td><td><span class="badge">Anomaly</span></td></tr><tr><td>33</td><td>0.505780</td><td><span class="badge">Anomaly</span></td></tr><tr><td>34</td><td>0.792860</td><td><span class="badge">Anomaly</span></td></tr><tr><td>35</td><td>0.719980</td><td><span class="badge">Anomaly</span></td></tr><tr><td>36</td><td>0.584520</td><td><span class="badge">Anomaly</span></td></tr><tr><td>37</td><td>0.600800</td><td><span class="badge">Anomaly</span></td></tr><tr><td>38</td><td>1.044940</td><td><span class="badge">Anomaly</span></td></tr><tr><td>39</td><td>0.602380</td><td><span class="badge">Anomaly</span></td></tr><tr><td>40</td><td>0.843000</td><td><span class="badge">Anomaly</span></td></tr><tr><td>41</td><td>0.931020</td><td><span class="badge">Anomaly</span></td></tr><tr><td>42</td><td>1.274880</td><td><span class="badge">Anomaly</span></td></tr><tr><td>43</td><td>0.815460</td><td><span class="badge">Anomaly</span></td></tr><tr><td>44</td><td>0.964980</td><td><span class="badge">Anomaly</span></td></tr><tr><td>45</td><td>1.196480</td><td><span class="badge">Anomaly</span></td></tr><tr><td>46</td><td>0.600260</td><td><span class="badge">Anomaly</span></td></tr><tr><td>47</td><td>0.698260</td><td><span class="badge">Anomaly</span></td></tr><tr><td>48</td><td>0.979180</td><td><span class="badge">Anomaly</span></td></tr><tr><td>49</td><td>0.747600</td><td><span class="badge">Anomaly</span></td></tr><tr><td>50</td><td>1.402720</td><td><span class="badge">Anomaly</span></td></tr><tr><td>51</td><td>0.699660</td><td><span class="badge">Anomaly</span></td></tr><tr><td>52</td><td>0.903480</td><td><span class="badge">Anomaly</span></td></tr><tr><td>53</td><td>1.136940</td><td><span class="badge">Anomaly</span></td></tr><tr><td>54</td><td>0.938260</td><td><span class="badge">Anomaly</span></td></tr><tr><td>55</td><td>0.738780</td><td><span class="badge">Anomaly</span></td></tr><tr><td>56</td><td>0.813660</td><td><span class="badge">Anomaly</span></td></tr><tr><td>57</td><td>0.370820</td><td><span class="badge">Normal</span></td></tr><tr><td>58</td><td>0.584800</td><td><span class="badge">Anomaly</span></td></tr><tr><td>59</td><td>0.847900</td><td><span class="badge">Anomaly</span></td></tr><tr><td>60</td><td>0.773640</td><td><span class="badge">Anomaly</span></td></tr><tr><td>61</td><td>1.130920</td><td><span class="badge">Anomaly</span></td></tr><tr><td>62</td><td>0.363600</td><td><span class="badge">Normal</span></td></tr><tr><td>63</td><td>1.434900</td><td><span class="badge">Anomaly</span></td></tr><tr><td>64</td><td>1.631620</td><td><span class="badge">Anomaly</span></td></tr><tr><td>65</td><td>1.187900</td><td><span class="badge">Anomaly</span></td></tr><tr><td>66</td><td>0.594920</td><td><span class="badge">Anomaly</span></td></tr><tr><td>67</td><td>0.918500</td><td><span class="badge">Anomaly</span></td></tr><tr><td>68</td><td>0.516100</td><td><span class="badge">Anomaly</span></td></tr><tr><td>69</td><td>0.828360</td><td><span class="badge">Anomaly</span></td></tr><tr><td>70</td><td>0.527540</td><td><span class="badge">Anomaly</span></td></tr><tr><td>71</td><td>0.513020</td><td><span class="badge">Anomaly</span></td></tr><tr><td>72</td><td>0.728340</td><td><span class="badge">Anomaly</span></td></tr><tr><td>73</td><td>0.957200</td><td><span class="badge">Anomaly</span></td></tr><tr><td>74</td><td>0.748740</td><td><span class="badge">Anomaly</span></td></tr><tr><td>75</td><td>0.812040</td><td><span class="badge">Anomaly</span></td></tr><tr><td>76</td><td>0.600280</td><td><span class="badge">Anomaly</span></td></tr><tr><td>77</td><td>0.781800</td><td><span class="badge">Anomaly</span></td></tr><tr><td>78</td><td>0.868120</td><td><span class="badge">Anomaly</span></td></tr><tr><td>79</td><td>0.661900</td><td><span class="badge">Anomaly</span></td></tr><tr><td>80</td><td>0.710060</td><td><span class="badge">Anomaly</span></td></tr><tr><td>81</td><td>0.701820</td><td><span class="badge">Anomaly</span></td></tr><tr><td>82</td><td>0.648960</td><td><span class="badge">Anomaly</span></td></tr><tr><td>83</td><td>0.385160</td><td><span class="badge">Normal</span></td></tr><tr><td>84</td><td>0.931820</td><td><span class="badge">Anomaly</span></td></tr><tr><td>85</td><td>0.379520</td><td><span class="badge">Normal</span></td></tr><tr><td>86</td><td>1.035460</td><td><span class="badge">Anomaly</span></td></tr><tr><td>87</td><td>0.841020</td><td><span class="badge">Anomaly</span></td></tr><tr><td>88</td><td>1.704800</td><td><span class="badge">Anomaly</span></td></tr><tr><td>89</td><td>0.794480</td><td><span class="badge">Anomaly</span></td></tr><tr><td>90</td><td>0.644600</td><td><span class="badge">Anomaly</span></td></tr><tr><td>91</td><td>0.777200</td><td><span class="badge">Anomaly</span></td></tr><tr><td>92</td><td>0.525260</td><td><span class="badge">Anomaly</span></td></tr><tr><td>93</td><td>0.458900</td><td><span class="badge">Normal</span></td></tr><tr><td>94</td><td>0.912960</td><td><span class="badge">Anomaly</span></td></tr><tr><td>95</td><td>1.109100</td><td><span class="badge">Anomaly</span></td></tr><tr><td>96</td><td>0.798820</td><td><span class="badge">Anomaly</span></td></tr><tr><td>97</td><td>1.184080</td><td><span class="badge">Anomaly</span></td></tr><tr><td>98</td><td>0.383340</td><td><span class="badge">Normal</span></td></tr><tr><td>99</td><td>0.549060</td><td><span class="badge">Anomaly</span></td></tr></tbody></table>
+      </div>
+    </section>
+    <div class="footer">Layer 4 - Reporting</div>
+  </main>
+</body>
+</html>
