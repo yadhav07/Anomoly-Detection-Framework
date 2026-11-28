@@ -13,6 +13,7 @@ Features:
 - Fixed session state updates for column mapping
 - Safe fallback checks when layers 1/2/4/5 are blank
 - Results persist across layer switches
+- Move to next layer buttons
 """
 from __future__ import annotations
 
@@ -77,6 +78,7 @@ def init_session_state():
         "pipeline_result": None,
         "eda_report": None,
         "layer_complete": {},  # Track which layers user has completed
+        "selected_layer": "Layer 1: Validation",
         "session_id": str(np.random.randint(10000, 99999)),
     }
     for key, default in defaults.items():
@@ -243,6 +245,12 @@ def render_layer_1(df: pd.DataFrame, session: dict) -> dict:
             
             if result.get("warnings"):
                 st.warning(f"Warnings: {', '.join(result.get('warnings', []))}")
+            
+            # Move to next layer button
+            if not session["layer_complete"].get("layer2"):
+                if st.button("→ Move to Layer 2: Analysis", key="move_to_layer2"):
+                    st.session_state["selected_layer"] = "Layer 2: Analysis"
+                    st.rerun()
         else:
             st.info("Validation already completed. Results preserved above.")
     
@@ -310,6 +318,12 @@ def render_layer_2(df: pd.DataFrame, session: dict) -> dict:
                     st.write(f"{feature}: {corr:.4f} {sign}")
         else:
             st.info("Analysis already completed. Results preserved above.")
+    
+    # Move to next layer button
+    if session["layer_complete"].get("layer2") and not session["layer_complete"].get("layer3"):
+        if st.button("→ Move to Layer 3: Modelling", key="move_to_layer3"):
+            st.session_state["selected_layer"] = "Layer 3: Modelling"
+            st.rerun()
     
     # Dependency info
     l1_complete = session["layer_complete"].get("layer1", False)
@@ -425,6 +439,12 @@ def render_layer_3(df: pd.DataFrame, session: dict) -> dict:
         if routing:
             st.info(f"**Routing Decision**: {routing.get('decision', 'unknown')}")
     
+    # Move to next layer button
+    if session["layer_complete"].get("layer3") and not session["layer_complete"].get("layer4"):
+        if st.button("→ Move to Layer 4: Reporting", key="move_to_layer4"):
+            st.session_state["selected_layer"] = "Layer 4: Reporting"
+            st.rerun()
+    
     # Dependency info
     l1 = session["layer_complete"].get("layer1", False)
     l2 = session["layer_complete"].get("layer2", False)
@@ -457,7 +477,7 @@ def render_layer_4(df: pd.DataFrame, session: dict) -> dict:
         os.path.exists("layer4_reporting/__init__.py")
         and os.path.exists("layer4_reporting/blocks/__init__.py")
         and os.path.exists("layer4_reporting/blocks/pipeline.py")
-    ) and os.path.exists("layer4_reporting/blocks/pipeline.py")
+    )
     
     if not layer4_implemented:
         st.info("### Layer 4: Reporting")
@@ -470,13 +490,11 @@ def render_layer_4(df: pd.DataFrame, session: dict) -> dict:
     # Run reporting
     with st.spinner("Generating report..."):
         try:
-            builder = HTMLReportBuilder()
-            result = builder.build_report(
-                df=df,
-                pipeline_result=session["pipeline_result"],
-                threshold=session.get("threshold", 0.5),
+            pipeline = ReportingPipeline()
+            result = pipeline.run(
+                session["pipeline_result"],
+                feature_names=session.get("pipeline_result", {}).get("feature_names"),
             )
-        
         except Exception as e:
             st.error(f"❌ Report generation error: {str(e)}")
             raise
@@ -484,20 +502,26 @@ def render_layer_4(df: pd.DataFrame, session: dict) -> dict:
     st.success("Report generated successfully!")
     
     # Display download link
-    if result.get("html_content"):
+    if result.get("html"):
         st.download_button(
             label="Download HTML Report",
-            data=result["html_content"],
+            data=result["html"],
             file_name="anomaly_detection_report.html",
             mime="text/html",
         )
     
-    if result.get("metrics_table"):
-        st.write("**Report Metrics:**")
-        st.table(result["metrics_table"])
+    if result.get("summary"):
+        st.write("**Report Summary:**")
+        st.write(result["summary"])
     
     session["layer_complete"]["layer4"] = True
     save_session_state()
+    
+    # Move to next layer button
+    if session["layer_complete"].get("layer4") and not session["layer_complete"].get("layer5"):
+        if st.button("→ Move to Layer 5: Versioning", key="move_to_layer5"):
+            st.session_state["selected_layer"] = "Layer 5: Versioning"
+            st.rerun()
     
     # Dependency info
     l3 = session["layer_complete"].get("layer3", False)
@@ -569,6 +593,9 @@ def render_layer_5(df: pd.DataFrame, session: dict) -> dict:
     session["layer_complete"]["layer5"] = True
     save_session_state()
     
+    # Move to next layer - this is the last layer, so just show completion
+    st.info("🎉 Layer 5: Versioning complete! All layers finished.")
+    
     return {"layer5_accessible": True}
 
 
@@ -608,10 +635,16 @@ def render_sidebar() -> dict:
         "Layer 5: Versioning": "Layer 5: Versioning",
     }
     
+    # Use session state selected_layer or default to Layer 1
+    default_index = min(
+        list(layer_options.keys()).index(st.session_state.get("selected_layer", "Layer 1: Validation")),
+        len(layer_options) - 1
+    )
+    
     selected_layer = st.sidebar.radio(
         "Select a layer",
         options=list(layer_options.keys()),
-        index=min(2, len(layer_options) - 1),  # Default to Layer 3
+        index=default_index,
     )
     
     return {
@@ -640,6 +673,9 @@ def main():
     # Ensure session state has necessary keys
     if "layer_complete" not in st.session_state:
         st.session_state["layer_complete"] = {}
+    
+    # Set the selected layer in session state
+    st.session_state["selected_layer"] = selected_layer
     
     # Render the selected layer
     if df is None:
