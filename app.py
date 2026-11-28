@@ -489,7 +489,8 @@ def render_layer_4(df: pd.DataFrame, session: dict) -> dict:
         from layer4_reporting.blocks.html_report_builder import HTMLReportBuilder
         from layer4_reporting.blocks.pipeline import ReportingPipeline
         layer4_implemented = True
-    except ImportError:
+    except ImportError as e:
+        st.warning(f"Layer 4 import failed: {str(e)}")
         layer4_implemented = False
     
     if not layer4_implemented:
