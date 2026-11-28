@@ -24,4 +24,22 @@ Returns a versioning orchestrator dict with keys:
 - security: SecurityAudit instance
 - logging: PerfLogger instance
 - status: overall system status
+
+Functions:
+- get_module_info: Get module information for Layer 5
 """
+
+from __future__ import annotations
+
+import os
+
+
+def get_module_info() -> dict:
+    """Get module information for Layer 5."""
+    return {
+        "name": "Versioning and Concerns",
+        "version": "1.0.0",
+        "description": "Handles model versioning, experiment tracking, and deployment artifacts",
+        "components": ["Checkpoint Manager", "Drift Detector", "Feature Registry", "Security Audit", "Structured Logger"],
+        "layers": ["checkpoints", "drift", "registry", "security", "structured_logging"],
+    }

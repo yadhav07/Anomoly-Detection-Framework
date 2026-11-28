@@ -25,7 +25,8 @@ from __future__ import annotations
 
 import os
 
-from .blocks.validation_agent import validate_data_schema, clean_data, get_validation_module_info
+from .blocks.validation_agent import validate_data_schema, clean_data
+from .blocks import get_validation_module_info
 
 
 def validate_upload(
