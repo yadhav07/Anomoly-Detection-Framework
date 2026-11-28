@@ -35,3 +35,8 @@ def get_eda_module_info() -> dict:
         "description": "Performs EDA, feature distributions, correlation analysis, and drift detection",
         "functions": ["profile_data", "compute_correlations", "detect_outliers", "run_eda_analysis"],
     }
+
+
+def get_module_info() -> dict:
+    """Return module information for Layer 2."""
+    return get_eda_module_info()
