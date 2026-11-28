@@ -35,7 +35,17 @@ def _atomic_write_bytes(target: Path, write_fn: Callable[[Path], None]) -> None:
     """Write via a temporary file in the same directory and atomically replace."""
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.exists():
-        unlock_file_writable(target)
+        try:
+            unlock_file_writable(target)
+        except Exception:
+            pass
+        # On Windows, also try to force-delete the file if it's locked
+        if os.name == "nt":
+            try:
+                if target.exists():
+                    target.unlink()
+            except Exception:
+                pass
 
     fd, tmp_name = tempfile.mkstemp(
         dir=str(target.parent),
@@ -46,6 +56,12 @@ def _atomic_write_bytes(target: Path, write_fn: Callable[[Path], None]) -> None:
     tmp_path = Path(tmp_name)
     try:
         write_fn(tmp_path)
+        if target.exists():
+            try:
+                unlock_file_writable(target)
+                target.unlink()
+            except Exception:
+                pass
         os.replace(tmp_path, target)
     except Exception:
         if tmp_path.exists():

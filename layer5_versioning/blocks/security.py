@@ -143,10 +143,16 @@ def unlock_file_writable(path: str | os.PathLike[str]) -> Path:
     target = Path(path)
     if not target.exists():
         raise FileNotFoundError(f"Cannot unlock non-existent path: {target}")
-    if os.name == "nt":
-        os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
-    else:
-        os.chmod(target, stat.S_IWUSR | stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
+    try:
+        if os.name == "nt":
+            os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
+            # On Windows, also try to remove read-only attribute
+            import ctypes
+            ctypes.windll.kernel32.SetFileAttributesW(str(target), 128)  # FILE_ATTRIBUTE_NORMAL
+        else:
+            os.chmod(target, stat.S_IWUSR | stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
+    except Exception:
+        pass
     return target
 
 
