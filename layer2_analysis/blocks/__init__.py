@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 
 from .eda_agent import profile_data, compute_correlations, detect_outliers, run_eda_analysis
+from .pandas_ai_eda import PANDASAI_AVAILABLE, SmartEDACopilot, ask_eda_copilot
 
 
 def get_eda_module_info() -> dict:
@@ -22,5 +23,12 @@ def get_eda_module_info() -> dict:
         "name": "Exploratory Data Analysis",
         "version": "1.0.0",
         "description": "Performs EDA, feature distributions, correlation analysis, and drift detection",
-        "functions": ["profile_data", "compute_correlations", "detect_outliers", "run_eda_analysis"],
+        "functions": [
+            "profile_data",
+            "compute_correlations",
+            "detect_outliers",
+            "run_eda_analysis",
+            "SmartEDACopilot",
+            "ask_eda_copilot",
+        ],
     }

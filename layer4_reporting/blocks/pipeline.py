@@ -31,6 +31,23 @@ class ReportingPipeline:
             explanations = self.explainer.explain(model, data, names)
         else:
             explanations = self.explainer._format_feature_fallback(data, names)
+
+        # Preserve real trained model importances from Layer 3 when SHAP is unavailable
+        if (
+            explanations.get("method") == "variance_fallback"
+            and isinstance(results.get("feature_importance"), dict)
+            and results["feature_importance"]
+        ):
+            ranked = sorted(
+                results["feature_importance"].items(),
+                key=lambda item: abs(float(item[1])),
+                reverse=True,
+            )
+            explanations["feature_importance"] = [
+                {"feature": str(k), "importance": float(v)} for k, v in ranked
+            ]
+            explanations["feature_names"] = [str(k) for k, _ in ranked]
+            explanations["method"] = "model_feature_importance"
         summary = self.storytelling_agent.generate_summary(
             results, explanations
         )

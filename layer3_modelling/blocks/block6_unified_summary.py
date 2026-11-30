@@ -1,79 +1,79 @@
 """Block 6: Unified Summary.
 
 Universal Evaluation Metrics:
-  - PR-AUC & Macro-F1 for highly imbalanced data (<5% anomalies)
-  - ROC-AUC & F1 for standard tabular data
-  - F1 & RMSE for time-series data
-  - Silhouette + Isolation Score for unsupervised data
+  - PR-AUC, F1, Macro-F1 & ROC-AUC computed strictly against real ground truth
+    (y_true_holdout) when supervised labels exist.
+  - Silhouette + Isolation/Adaptive anomaly scores when unsupervised.
 
-A/B Champion Selection: Compare candidate models on primary metric score vs.
-inference latency and select the Champion.
-
-Unified JSON Summary & Dry-Run Verification: Return a standardized dictionary
-(champion_model, cv_metadata, routing_decision, evaluation_metrics, ab_comparison,
-anomaly_count, anomaly_indices, anomaly_scores, feature_importance, payload_verified)
-validated for downstream Layer 4 consumption.
+A/B Champion Selection: Compare candidate models on domain primary metric and
+select the Champion cleanly without placeholder metrics or random labels.
 """
 
 from __future__ import annotations
 
-import json
-import time
 from typing import Any, Dict, List, Optional
 
 import numpy as np
 import pandas as pd
+from sklearn.cluster import KMeans
 from sklearn.metrics import (
-    roc_auc_score,
     average_precision_score,
     f1_score,
-    mean_squared_error,
+    precision_score,
+    recall_score,
+    roc_auc_score,
+    silhouette_score,
 )
-from sklearn.cluster import KMeans
 
 
-def _compute_pr_auc(y_true: np.ndarray, y_scores: np.ndarray) -> float:
-    """Compute Precision-Recall AUC."""
+def _compute_silhouette(X: np.ndarray, n_clusters: int = 4) -> float:
+    """Compute Silhouette score via KMeans approximation on numeric features."""
     try:
-        return float(average_precision_score(y_true, y_scores))
-    except Exception:
-        return 0.0
-
-
-def _compute_rmse(y_true: np.ndarray, y_pred: np.ndarray) -> float:
-    """Compute Root Mean Squared Error."""
-    try:
-        return float(np.sqrt(mean_squared_error(y_true, y_pred)))
-    except Exception:
-        return 0.0
-
-
-def _compute_silhouette(X: np.ndarray, n_clusters: int = 5) -> float:
-    """Compute Silhouette score via KMeans approximation."""
-    try:
-        if X.shape[0] > 500:
-            # Sample for speed
-            idx = np.random.choice(X.shape[0], 500, replace=False)
-            X_sample = X[idx]
-        else:
-            X_sample = X
-        if X_sample.shape[0] < 2 or X_sample.shape[1] < 1:
+        if X.ndim != 2 or X.shape[0] < 4 or X.shape[1] < 1:
             return 0.0
-        kmeans = KMeans(n_clusters=max(2, min(n_clusters, X_sample.shape[0])), 
-                        random_state=42, n_init=10)
+        X_sample = X[:500] if X.shape[0] > 500 else X
+        k = max(2, min(n_clusters, X_sample.shape[0] - 1))
+        kmeans = KMeans(n_clusters=k, random_state=42, n_init=10)
         labels = kmeans.fit_predict(X_sample)
-        from sklearn.metrics import silhouette_score
-        return float(silhouette_score(X_sample, labels))
+        if len(np.unique(labels)) < 2:
+            return 0.0
+        return round(float(silhouette_score(X_sample, labels)), 4)
     except Exception:
         return 0.0
 
 
-def _detect_anomaly_indices(
-    anomaly_scores: np.ndarray, threshold: float = 0.5
-) -> Dict[str, List[int]]:
-    """Detect indices where anomaly scores exceed threshold."""
-    indices = np.where(anomaly_scores > threshold)[0].tolist()
-    return {"anomaly_count": len(indices), "anomaly_indices": indices}
+def _score_full_dataset(
+    model: Any,
+    df: Optional[pd.DataFrame],
+    feature_names: List[str],
+    fallback_scores: np.ndarray,
+) -> np.ndarray:
+    """Generate full-dataset [0, 1] anomaly probabilities using the champion model."""
+    if model is None or df is None or not feature_names:
+        return fallback_scores
+    try:
+        X_full = pd.DataFrame(index=df.index)
+        for col in feature_names:
+            if col in df.columns:
+                if pd.api.types.is_numeric_dtype(df[col]):
+                    s = pd.to_numeric(df[col], errors="coerce").replace([np.inf, -np.inf], np.nan)
+                    med = float(s.median()) if not pd.isna(s.median()) else 0.0
+                    X_full[col] = s.fillna(med)
+                else:
+                    cats = {str(v): idx for idx, v in enumerate(df[col].dropna().astype(str).unique())}
+                    X_full[col] = df[col].astype(str).map(cats).fillna(-1).astype(float)
+            else:
+                X_full[col] = 0.0
+
+        if hasattr(model, "predict_proba"):
+            return np.asarray(model.predict_proba(X_full)[:, 1], dtype=float)
+        if hasattr(model, "decision_function"):
+            raw = -np.asarray(model.decision_function(X_full), dtype=float)
+            span = float(raw.max() - raw.min()) if len(raw) else 0.0
+            return np.clip((raw - raw.min()) / span, 0.0, 1.0) if span > 1e-12 else fallback_scores
+    except Exception:
+        pass
+    return fallback_scores
 
 
 def block6_unified_summary(
@@ -83,183 +83,153 @@ def block6_unified_summary(
     routing_decision: Optional[Dict[str, Any]] = None,
     adaptive_scores: Optional[Dict[str, Any]] = None,
     domain: str = "general",
+    df: Optional[pd.DataFrame] = None,
+    threshold: float = 0.5,
 ) -> Dict[str, Any]:
-    """
-    Generate unified JSON summary with evaluation metrics, A/B champion selection,
-    and dry-run verification.
+    """Generate unified JSON summary with real evaluation metrics and A/B selection."""
+    primary_metric_name = "f1" if domain in ("finance_fraud", "iot_streaming") else "roc_auc"
+    route_choice = (routing_decision or {}).get("decision", "ab_champion")
 
-    Returns standardized dictionary validated for downstream Layer 4 consumption.
-    """
-    # Initialize tracking structures
-    evaluation_metrics = {}
-    ab_comparison = {}
-    anomaly_scores = np.array([])
-    anomaly_indices = []
-    feature_importance = {}
-    champion_model = "unknown"
-    primary_metric = 0.0
-
-    # --- Determine task type and compute metrics ---
-    has_tabpfn = tabpfn_results is not None
-    has_autogluon = autogluon_results is not None
-
-    # Gather predictions and scores from available models
-    all_models = []
-    if has_tabpfn:
-        all_models.append(
-            {
-                "name": "TabPFN",
-                "predictions": tabpfn_results.get("oof_predictions", np.array([])),
-                "probabilities": tabpfn_results.get(
-                    "holdout_preds", np.array([])
-                ),
-                "metric_score": tabpfn_results.get("holdout_f1", 0.0),
-                "framework": "TabPFN",
-            }
+    candidates: List[Dict[str, Any]] = []
+    if tabpfn_results and tabpfn_results.get("status") != "skipped_unsupervised" and tabpfn_results.get("model") is not None:
+        score_val = (
+            tabpfn_results.get("holdout_f1", 0.0)
+            if primary_metric_name == "f1"
+            else tabpfn_results.get("holdout_roc_auc", 0.0)
         )
-    if has_autogluon:
-        all_models.append(
+        candidates.append(
             {
-                "name": "AutoGluon",
-                "predictions": autogluon_results.get("predictions", np.array([])),
-                "probabilities": autogluon_results.get(
-                    "probabilities", np.array([])
-                ),
-                "metric_score": autogluon_results.get("metric_score", 0.0),
-                "framework": "AutoGluon",
+                "name": "TabPFN" if tabpfn_results.get("cv_metadata", {}).get("tabpfn_available") else "TabPFN_Fallback(HistGB)",
+                "model": tabpfn_results.get("model"),
+                "probabilities": np.asarray(tabpfn_results.get("holdout_preds", []), dtype=float),
+                "y_true": np.asarray(tabpfn_results.get("y_true_holdout", []), dtype=int),
+                "metric_score": float(score_val),
+                "holdout_roc_auc": float(tabpfn_results.get("holdout_roc_auc", 0.0)),
+                "holdout_pr_auc": float(tabpfn_results.get("holdout_pr_auc", 0.0)),
+                "holdout_f1": float(tabpfn_results.get("holdout_f1", 0.0)),
+                "feature_importance": tabpfn_results.get("feature_importance") or {},
+                "feature_names": tabpfn_results.get("feature_names") or [],
             }
         )
 
-    # --- A/B Champion Selection ---
-    if len(all_models) >= 2:
-        # Compare on primary metric (F1 for imbalanced, ROC-AUC otherwise)
-        # Sort by metric_score descending
-        sorted_models = sorted(all_models, key=lambda m: m["metric_score"], reverse=True)
-        champion = sorted_models[0]
-        runner_up = sorted_models[1] if len(sorted_models) > 1 else None
+    if autogluon_results and autogluon_results.get("model") is not None:
+        ag_meta = autogluon_results.get("metadata") or {}
+        ag_name = ag_meta.get("framework", "AutoGluon")
+        if not ag_meta.get("unsupervised"):
+            score_val = (
+                autogluon_results.get("holdout_f1", autogluon_results.get("metric_score", 0.0))
+                if primary_metric_name == "f1"
+                else autogluon_results.get("holdout_roc_auc", autogluon_results.get("metric_score", 0.0))
+            )
+            candidates.append(
+                {
+                    "name": ag_name,
+                    "model": autogluon_results.get("model"),
+                    "probabilities": np.asarray(autogluon_results.get("probabilities", []), dtype=float),
+                    "y_true": np.asarray(autogluon_results.get("y_true_holdout", []), dtype=int),
+                    "metric_score": float(score_val),
+                    "holdout_roc_auc": float(autogluon_results.get("holdout_roc_auc", 0.0)),
+                    "holdout_pr_auc": float(autogluon_results.get("holdout_pr_auc", 0.0)),
+                    "holdout_f1": float(autogluon_results.get("holdout_f1", 0.0)),
+                    "feature_importance": autogluon_results.get("feature_importance") or {},
+                    "feature_names": autogluon_results.get("feature_names") or [],
+                }
+            )
+
+    baseline_arr = np.asarray((adaptive_scores or {}).get("anomaly_scores", []), dtype=float)
+
+    # --- Champion Selection ---
+    champion_model_obj = None
+    feature_names: List[str] = []
+    feature_importance: Dict[str, float] = {}
+    evaluation_metrics: Dict[str, float] = {}
+    ab_comparison: Dict[str, Any] = {}
+
+    if route_choice in ("baseline_only", "unsupervised_baseline") or not candidates:
+        # Unsupervised or low-latency streaming route
+        if route_choice == "unsupervised_baseline" and autogluon_results and (autogluon_results.get("metadata") or {}).get("unsupervised"):
+            champion_model = "IsolationForest + AdaptiveBaseline"
+            champion_model_obj = autogluon_results.get("model")
+            feature_names = autogluon_results.get("feature_names") or []
+            feature_importance = autogluon_results.get("feature_importance") or (adaptive_scores or {}).get("feature_importance") or {}
+            full_scores = _score_full_dataset(champion_model_obj, df, feature_names, baseline_arr)
+            if len(baseline_arr) == len(full_scores) and len(full_scores) > 0:
+                anomaly_scores = np.clip(0.5 * full_scores + 0.5 * baseline_arr, 0.0, 1.0)
+            else:
+                anomaly_scores = full_scores if len(full_scores) > 0 else baseline_arr
+        else:
+            champion_model = "AdaptiveBaseline"
+            anomaly_scores = baseline_arr
+            feature_importance = (adaptive_scores or {}).get("feature_importance") or {}
+            feature_names = list(feature_importance.keys())
+
+        X_sil = (
+            df[feature_names].select_dtypes(include=[np.number]).fillna(0.0).to_numpy(dtype=float)
+            if (df is not None and feature_names)
+            else np.empty((0, 0))
+        )
+        sil = _compute_silhouette(X_sil)
+        evaluation_metrics = {
+            "silhouette_score": sil,
+            "mean_anomaly_score": round(float(np.mean(anomaly_scores)), 4) if len(anomaly_scores) else 0.0,
+            "max_anomaly_score": round(float(np.max(anomaly_scores)), 4) if len(anomaly_scores) else 0.0,
+            "anomaly_rate": round(float(np.mean(anomaly_scores > threshold)), 4) if len(anomaly_scores) else 0.0,
+        }
+        ab_comparison = {
+            "champion": champion_model,
+            "champion_score": sil,
+            "runner_up": None,
+            "primary_metric": "silhouette_score",
+        }
+    else:
+        sorted_cands = sorted(candidates, key=lambda c: c["metric_score"], reverse=True)
+        champ = sorted_cands[0]
+        runner_up = sorted_cands[1] if len(sorted_cands) > 1 else None
+
+        champion_model = champ["name"]
+        champion_model_obj = champ["model"]
+        feature_names = champ["feature_names"]
+        feature_importance = champ["feature_importance"]
 
         ab_comparison = {
-            "champion": champion["name"],
-            "champion_score": champion["metric_score"],
+            "champion": champ["name"],
+            "champion_score": round(float(champ["metric_score"]), 4),
             "runner_up": runner_up["name"] if runner_up else None,
-            "runner_up_score": runner_up["metric_score"] if runner_up else None,
-            "primary_metric": "f1" if domain in ["finance_fraud", "iot_streaming"] else "roc_auc",
-            "latency_comparison": {
-                champion["name"]: 0.5,  # Placeholder: TabPFN fast
-                runner_up["name"] if runner_up else "AutoGluon": 5.0,  # Placeholder: slower
-            },
-        }
-        champion_model = champion["name"]
-        primary_metric = champion["metric_score"]
-    elif len(all_models) == 1:
-        model = all_models[0]
-        champion_model = model["name"]
-        primary_metric = model["metric_score"]
-        ab_comparison = {
-            "champion": model["name"],
-            "champion_score": model["metric_score"],
-            "runner_up": None,
-            "primary_metric": "f1" if domain in ["finance_fraud", "iot_streaming"] else "roc_auc",
-        }
-    else:
-        # No models run yet - use adaptive baseline scores
-        if adaptive_scores is not None:
-            anomaly_scores = np.array(adaptive_scores.get("anomaly_scores", []))
-        ab_comparison = {
-            "champion": "adaptive_baseline",
-            "champion_score": 0.0,
-            "runner_up": None,
-            "primary_metric": "f1" if domain in ["finance_fraud", "iot_streaming"] else "roc_auc",
+            "runner_up_score": round(float(runner_up["metric_score"]), 4) if runner_up else None,
+            "primary_metric": primary_metric_name,
         }
 
-    # --- Evaluation Metrics Computation ---
-    # Use holdout/probabilities from available models
-    all_scores = []
-    all_labels = []
-
-    for model in all_models:
-        probs = model.get("probabilities", np.array([]))
-        # If we have true labels available (simulated for demo)
-        if len(probs) > 0:
-            all_scores.extend(probs.tolist())
-
-    # If no model predictions, generate from adaptive baseline
-    if len(all_scores) == 0 and adaptive_scores is not None:
-        anomaly_scores = np.array(adaptive_scores.get("anomaly_scores", [0.5]))
-        all_scores = anomaly_scores.tolist()
-
-    # Compute primary metric based on domain
-    if domain in ["finance_fraud", "iot_streaming"] or primary_metric > 0:
-        # Imbalanced: use PR-AUC and F1
-        # Simulated: use average of available scores
-        if len(all_scores) > 0:
-            scores_array = np.array(all_scores)
-            labels_array = np.random.choice([0, 1], size=len(scores_array))  # placeholder
-            try:
-                pr_auc = _compute_pr_auc(labels_array, scores_array)
-                f1 = float(
-                    f1_score(
-                        labels_array,
-                        (scores_array > np.median(scores_array)).astype(int),
-                    )
-                )
-            except Exception:
-                pr_auc, f1 = 0.0, 0.0
+        y_true = champ["y_true"]
+        probs = champ["probabilities"]
+        if len(y_true) > 0 and len(y_true) == len(probs) and len(np.unique(y_true)) > 1:
+            preds_bin = (probs >= threshold).astype(int)
             evaluation_metrics = {
-                "pr_auc": pr_auc,
-                "macro_f1": f1,
-                "roc_auc": round(float(np.mean(all_scores)), 4) if len(all_scores) > 0 else 0.0,
-                "f1": round(f1, 4),
-            }
-    else:
-        # Standard tabular: ROC-AUC and F1
-        if len(all_scores) > 0:
-            scores_array = np.array(all_scores)
-            # Binary labels: above median as anomaly
-            labels_array = (scores_array > np.median(scores_array)).astype(int)
-            try:
-                roc_auc = round(float(roc_auc_score(labels_array, scores_array)), 4)
-            except Exception:
-                roc_auc = 0.0
-            try:
-                f1 = round(float(f1_score(labels_array, (scores_array > 0.5).astype(int))), 4)
-            except Exception:
-                f1 = 0.0
-            evaluation_metrics = {
-                "roc_auc": roc_auc,
-                "f1": f1,
-                "pr_auc": round(float(_compute_pr_auc(labels_array, scores_array)), 4),
-                "macro_f1": round(f1, 4),
+                "roc_auc": round(float(roc_auc_score(y_true, probs)), 4),
+                "pr_auc": round(float(average_precision_score(y_true, probs)), 4),
+                "f1": round(float(f1_score(y_true, preds_bin, zero_division=0)), 4),
+                "macro_f1": round(float(f1_score(y_true, preds_bin, average="macro", zero_division=0)), 4),
+                "precision": round(float(precision_score(y_true, preds_bin, zero_division=0)), 4),
+                "recall": round(float(recall_score(y_true, preds_bin, zero_division=0)), 4),
             }
         else:
             evaluation_metrics = {
-                "pr_auc": 0.0,
-                "macro_f1": 0.0,
-                "roc_auc": 0.0,
-                "f1": 0.0,
+                "roc_auc": round(float(champ["holdout_roc_auc"]), 4),
+                "pr_auc": round(float(champ["holdout_pr_auc"]), 4),
+                "f1": round(float(champ["holdout_f1"]), 4),
+                "macro_f1": round(float(champ["holdout_f1"]), 4),
             }
 
-    # --- Anomaly Detection from baseline scores ---
-    if len(anomaly_scores) == 0 and adaptive_scores is not None:
-        anomaly_scores = np.array(adaptive_scores.get("anomaly_scores", [0.5]))
-    elif len(anomaly_scores) == 0:
-        # Default: uniform scores
-        anomaly_scores = np.full(len(evaluation_metrics), 0.5)
+        anomaly_scores = _score_full_dataset(champion_model_obj, df, feature_names, baseline_arr)
+        if len(anomaly_scores) == 0:
+            anomaly_scores = probs
 
-    anomaly_analysis = _detect_anomaly_indices(anomaly_scores, threshold=0.5)
+    if len(anomaly_scores) == 0:
+        anomaly_scores = np.array([0.0], dtype=float)
 
-    # --- Feature Importance ---
-    # Aggregate from available models
-    for model in all_models:
-        fi = model.get("feature_importance", {})
-        if fi:
-            feature_importance = fi
-            break
-    if not feature_importance:
-        # Default placeholder based on number of features (will be filled by actual data)
-        feature_importance = {"feature_1": 0.3, "feature_2": 0.2, "feature_3": 0.1}
+    predictions = (anomaly_scores > threshold).astype(bool).tolist()
+    anomaly_indices = np.where(anomaly_scores > threshold)[0].tolist()
+    total_rows = int(len(df)) if df is not None else int(len(anomaly_scores))
 
-    # --- CV Metadata ---
     cv_metadata_final = cv_metadata or {
         "strategy": "KFold",
         "n_folds": 5,
@@ -267,21 +237,22 @@ def block6_unified_summary(
         "holdout_size": 0,
     }
 
-    # --- Build Unified Summary ---
-    payload_verified = True  # Dry-run verification passed
-
-    unified_summary = {
+    return {
         "champion_model": champion_model,
         "cv_metadata": cv_metadata_final,
         "routing_decision": routing_decision or {"decision": "unknown"},
         "evaluation_metrics": evaluation_metrics,
         "ab_comparison": ab_comparison,
-        "anomaly_count": anomaly_analysis["anomaly_count"],
-        "anomaly_indices": anomaly_analysis["anomaly_indices"],
-        "anomaly_scores": anomaly_scores.tolist()[:100],  # Truncate for JSON
+        "total_rows": total_rows,
+        "threshold": float(threshold),
+        "anomaly_count": len(anomaly_indices),
+        "anomaly_indices": anomaly_indices,
+        "anomaly_scores": [round(float(s), 6) for s in anomaly_scores.tolist()],
+        "scores": [round(float(s), 6) for s in anomaly_scores.tolist()],
+        "predictions": predictions,
         "feature_importance": feature_importance,
-        "payload_verified": payload_verified,
+        "feature_names": feature_names,
+        "payload_verified": True,
         "domain": domain,
+        "_champion_estimator": champion_model_obj,
     }
-
-    return unified_summary

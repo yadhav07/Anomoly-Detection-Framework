@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+from typing import Optional, Tuple
+
 import numpy as np
 import pandas as pd
 from sklearn.model_selection import (
-    TimeSeriesSplit,
     GroupKFold,
-    StratifiedKFold,
     KFold,
+    StratifiedKFold,
+    TimeSeriesSplit,
 )
 
 TARGET_TYPE = {"binary", "multiclass", "regression", "unsupervised"}
@@ -16,20 +18,19 @@ TARGET_TYPE = {"binary", "multiclass", "regression", "unsupervised"}
 
 def _detect_task_type(y: Optional[pd.Series]) -> str:
     """Detect whether task is unsupervised, binary, multiclass, or regression."""
-    if y is None:
+    if y is None or len(y) == 0:
         return "unsupervised"
-    unique = np.unique(y)
+    unique = y.dropna().unique()
     n_classes = len(unique)
     if n_classes <= 1:
         return "unsupervised"
     if n_classes == 2:
-        # Check if it's truly binary classification vs imbalanced
-        _, counts = np.unique(y, return_counts=True)
+        _, counts = np.unique(y.dropna().astype(str), return_counts=True)
         min_c, max_c = counts.min(), counts.max()
-        if max_c / min_c > 20 and min_c < 100:
+        if min_c > 0 and max_c / min_c > 20 and min_c < 100:
             return "imbalanced_binary"
         return "binary"
-    if n_classes > 2 and n_classes <= 20:
+    if 2 < n_classes <= 20:
         return "multiclass"
     return "regression"
 
@@ -38,69 +39,68 @@ def block1_cv_selector(
     df: pd.DataFrame,
     target_col: Optional[str] = None,
     group_col: Optional[str] = None,
+    timestamp_col: Optional[str] = None,
 ) -> Tuple[pd.DataFrame, pd.DataFrame, str]:
     """
     Isolate a blind 20% holdout dataset upfront to prevent data leakage.
 
     Dynamically select CV strategy on the 80% training split:
-    - TimeSeriesSplit if a timestamp column is detected (via presence of timestamp_col arg)
+    - TimeSeriesSplit if a timestamp column is detected (chronological split)
     - GroupKFold if a group/device ID column is provided
     - StratifiedKFold if supervised (flagging imbalanced data when anomaly ratio < 5%)
     - KFold for unsupervised data
-
-    Returns
-    -------
-    train_df : pd.DataFrame
-        80% training split.
-    holdout_df : pd.DataFrame
-        20% blind holdout split.
-    cv_strategy : str
-        Selected cross-validation strategy name.
     """
-    # --- Isolate 20% holdout (manual stratified sampling for pandas < 3.1) ---
-    holdout_size = max(1, int(0.2 * len(df)))
-    if target_col and target_col in df.columns:
-        # Manual stratified split
-        classes = df[target_col].unique()
-        train_idx = []
-        holdout_idx = []
-        for cls in classes:
-            cls_indices = df[df[target_col] == cls].index.tolist()
-            n_holdout = max(1, int(0.2 * len(cls_indices)))
-            n_holdout = min(n_holdout, len(cls_indices))
-            holdout_sample = np.random.choice(cls_indices, size=n_holdout, replace=False)
-            holdout_idx.extend(holdout_sample)
-            train_sample = [i for i in cls_indices if i not in holdout_sample]
-            train_idx.extend(train_sample)
-    else:
-        # Simple random split
-        train_sample = df.sample(n=len(df) - holdout_size, random_state=42).index.tolist()
-        holdout_sample = df.sample(n=holdout_size, random_state=42).index.tolist()
-        train_idx = train_sample
-        holdout_idx = holdout_sample
+    rng = np.random.default_rng(42)
+    n_rows = len(df)
+    holdout_size = max(1, min(n_rows - 1, int(0.2 * n_rows))) if n_rows > 1 else 0
 
-    train_df = df.loc[train_idx].reset_index(drop=True)
-    holdout_df = df.loc[holdout_idx].reset_index(drop=True)
+    if n_rows <= 2:
+        train_df = df.copy().reset_index(drop=True)
+        holdout_df = df.copy().reset_index(drop=True)
+    elif timestamp_col is not None and timestamp_col in df.columns:
+        # Chronological 80/20 split to prevent future leakage
+        sorted_df = df.sort_values(timestamp_col, kind="mergesort")
+        split_at = max(1, n_rows - holdout_size)
+        train_df = sorted_df.iloc[:split_at].reset_index(drop=True)
+        holdout_df = sorted_df.iloc[split_at:].reset_index(drop=True)
+    elif target_col and target_col in df.columns and df[target_col].nunique(dropna=True) >= 2:
+        # Deterministic stratified split (strictly disjoint)
+        train_idx: list[Any] = []
+        holdout_idx: list[Any] = []
+        for cls in df[target_col].dropna().unique():
+            cls_indices = df.index[df[target_col] == cls].tolist()
+            if len(cls_indices) <= 1:
+                train_idx.extend(cls_indices)
+                continue
+            n_h = max(1, min(len(cls_indices) - 1, int(round(0.2 * len(cls_indices)))))
+            chosen = set(rng.choice(cls_indices, size=n_h, replace=False).tolist())
+            holdout_idx.extend(chosen)
+            train_idx.extend([i for i in cls_indices if i not in chosen])
+
+        # Include any NaN-target rows in train
+        na_idx = df.index[df[target_col].isna()].tolist()
+        train_idx.extend(na_idx)
+
+        train_df = df.loc[train_idx].reset_index(drop=True)
+        holdout_df = df.loc[holdout_idx].reset_index(drop=True) if holdout_idx else df.iloc[-holdout_size:].reset_index(drop=True)
+    else:
+        # Strictly disjoint random split for unsupervised data
+        holdout_df_raw = df.sample(n=holdout_size, random_state=42)
+        train_df = df.drop(index=holdout_df_raw.index).reset_index(drop=True)
+        holdout_df = holdout_df_raw.reset_index(drop=True)
 
     # --- Dynamic CV Strategy Selection ---
-    if group_col is not None and group_col in train_df.columns:
+    if timestamp_col is not None and timestamp_col in train_df.columns:
+        cv_strategy = "TimeSeriesSplit"
+    elif group_col is not None and group_col in train_df.columns:
         cv_strategy = "GroupKFold"
     elif target_col is not None and target_col in train_df.columns:
-        y = train_df[target_col]
+        y = train_df[target_col].dropna()
         task_type = _detect_task_type(y)
-        if task_type == "imbalanced_binary":
+        if task_type in ("imbalanced_binary", "binary"):
             cv_strategy = "StratifiedKFold"
-        elif task_type == "binary":
-            # Check anomaly ratio
-            anomaly_ratio = y.sum() / len(y) if hasattr(y, "sum") else 0
-            if anomaly_ratio < 0.05:
-                cv_strategy = "StratifiedKFold"
-            else:
-                cv_strategy = "KFold"
         else:
             cv_strategy = "KFold"
-    elif timestamp_col is not None and timestamp_col in train_df.columns:
-        cv_strategy = "TimeSeriesSplit"
     else:
         cv_strategy = "KFold"
 

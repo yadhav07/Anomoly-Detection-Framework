@@ -23,14 +23,10 @@ import logging
 import os
 import sys
 
-# Ensure the app directory is in the Python path
-app_dir = r"D:\Predictive_Analysis_Framework\anomaly-agentic-ai"
+# Ensure the app directory (where app.py lives) is first in Python path
+app_dir = os.path.dirname(os.path.abspath(__file__))
 if app_dir not in sys.path:
     sys.path.insert(0, app_dir)
-# Also add parent directory for any relative imports
-parent_dir = r"D:\Predictive_Analysis_Framework"
-if parent_dir not in sys.path:
-    sys.path.insert(0, parent_dir)
 
 import numpy as np
 import pandas as pd
@@ -45,6 +41,7 @@ from layer4_reporting.blocks.html_report_builder import HTMLReportBuilder
 from layer4_reporting.blocks.pipeline import ReportingPipeline, run_reporting_pipeline
 from layer5_versioning import get_module_info as get_layer5_info
 from layer5_versioning.ui import create_ui_pipeline, render_layer5_ui, record_pipeline_run
+from agent_ui import render_agent_orchestrator_ui, render_eda_copilot_panel
 
 # Page configuration
 st.set_page_config(
@@ -58,17 +55,31 @@ st.set_page_config(
 st.markdown(
     """
 <style>
+    .block-container {
+        padding-top: 1.4rem;
+        padding-bottom: 2.2rem;
+    }
     .stSelectbox [data-baseweb="select"] > div {
-        height: 3rem;
+        min-height: 2.85rem;
     }
     .stButton > button {
-        height: 3rem;
-        margin-top: 0.5rem;
+        min-height: 2.85rem;
+        border-radius: 10px;
+        font-weight: 600;
     }
-    .stMetric {
-        border: 1px solid #e0e0e0;
-        padding: 0.5rem;
-        border-radius: 0.5rem;
+    [data-testid="stMetric"] {
+        border: 1px solid rgba(148, 163, 184, 0.32);
+        padding: 0.65rem 0.85rem;
+        border-radius: 10px;
+        background: rgba(248, 250, 252, 0.35);
+    }
+    .stTabs [data-baseweb="tab-list"] {
+        gap: 6px;
+    }
+    .stTabs [data-baseweb="tab"] {
+        border-radius: 8px 8px 0 0;
+        padding: 8px 14px;
+        font-weight: 600;
     }
 </style>
 """,
@@ -90,7 +101,9 @@ def init_session_state():
         "pipeline_result": None,
         "eda_report": None,
         "layer_complete": {},  # Track which layers user has completed
-        "selected_layer": "Layer 1: Validation",
+        # "selected_layer": "Layer 1: Validation",
+        "selected_layer": "🤖 Autonomous Agent (All 5 Layers)",
+        "agent_final_state": None,
         "layer5_summary": None,
         "layer5_drift_report": None,
         "layer5_crash_demo": None,
@@ -206,10 +219,16 @@ def render_layer_1(df: pd.DataFrame, session: dict) -> dict:
         
         # Use selectbox with dynamic columns, preserving session state selection
         if df_columns:
+            default_target_idx = (
+                df_columns.index(target_col)
+                if target_col in df_columns
+                else (df_columns.index("target") if "target" in df_columns else 0)
+            )
+            # df_columns.index(target_col) if target_col in df_columns else 0,
             target_col = st.selectbox(
                 "Target column (anomaly flag)", 
                 df_columns, 
-                df_columns.index(target_col) if target_col in df_columns else 0,
+                default_target_idx,
                 help="Select the binary anomaly flag column"
             )
             timestamp_col = st.selectbox(
@@ -340,6 +359,13 @@ def render_layer_2(df: pd.DataFrame, session: dict) -> dict:
         if st.button("→ Move to Layer 3: Modelling", key="move_to_layer3"):
             st.session_state["selected_layer"] = "Layer 3: Modelling"
             st.rerun()
+
+    st.divider()
+    render_eda_copilot_panel(
+        df=df,
+        target_col=target_col or None,
+        key_prefix="standalone_l2_copilot",
+    )
     
     # Dependency info
     l1_complete = session["layer_complete"].get("layer1", False)
@@ -613,6 +639,7 @@ def render_sidebar() -> dict:
     # Layer selection
     st.sidebar.header("🧭 Framework Layers")
     layer_options = {
+        "🤖 Autonomous Agent (All 5 Layers)": "🤖 Autonomous Agent (All 5 Layers)",
         "Layer 1: Validation": "Layer 1: Validation",
         "Layer 2: Analysis": "Layer 2: Analysis",
         "Layer 3: Modelling": "Layer 3: Modelling",
@@ -620,18 +647,36 @@ def render_sidebar() -> dict:
         "Layer 5: Versioning": "Layer 5: Versioning",
     }
     
-    # Use session state selected_layer or default to Layer 1
-    default_index = min(
-        list(layer_options.keys()).index(st.session_state.get("selected_layer", "Layer 1: Validation")),
-        len(layer_options) - 1
-    )
+    # Use session state selected_layer or default to Autonomous Agent
+    # list(layer_options.keys()).index(st.session_state.get("selected_layer", "Layer 1: Validation")),
+    current_layer = st.session_state.get("selected_layer", "🤖 Autonomous Agent (All 5 Layers)")
+    if current_layer not in layer_options:
+        current_layer = "🤖 Autonomous Agent (All 5 Layers)"
+    default_index = list(layer_options.keys()).index(current_layer)
     
     selected_layer = st.sidebar.radio(
         "Select a layer",
         options=list(layer_options.keys()),
         index=default_index,
     )
-    
+
+    if st.sidebar.button("🔄 Reset Session / New Run", key="sidebar_reset_btn"):
+        for k in (
+            "agent_final_state",
+            "agent_tab_l2_last_result",
+            "standalone_l2_copilot_last_result",
+            "pipeline_result",
+            "eda_report",
+            "layer5_summary",
+            "layer5_drift_report",
+            "target_col",
+            "timestamp_col",
+            "group_col",
+        ):
+            st.session_state[k] = None
+        st.session_state["layer_complete"] = {}
+        st.rerun()
+
     return {
         "data_source": data_source,
         "df": df,
@@ -650,8 +695,26 @@ def main():
     df = sidebar_data["df"]
     selected_layer = sidebar_data["selected_layer"]
     
-    # Store input data in session
+    # Store input data in session and auto-reset stale results when dataset changes
     if df is not None:
+        sig = f"{sidebar_data['data_source']}|{df.shape}|{'|'.join(map(str, df.columns))}"
+        prev_sig = st.session_state.get("_dataset_sig")
+        if prev_sig is not None and prev_sig != sig:
+            for k in (
+                "agent_final_state",
+                "agent_tab_l2_last_result",
+                "standalone_l2_copilot_last_result",
+                "pipeline_result",
+                "eda_report",
+                "layer5_summary",
+                "layer5_drift_report",
+                "target_col",
+                "timestamp_col",
+                "group_col",
+            ):
+                st.session_state[k] = None
+            st.session_state["layer_complete"] = {}
+        st.session_state["_dataset_sig"] = sig
         st.session_state.df_input = df
         st.session_state.df_raw = df
     
@@ -665,7 +728,10 @@ def main():
         st.stop()
     
     # Render the selected layer
-    if selected_layer == "Layer 1: Validation":
+    if selected_layer == "🤖 Autonomous Agent (All 5 Layers)":
+        render_agent_orchestrator_ui(df, st.session_state)
+    
+    elif selected_layer == "Layer 1: Validation":
         render_layer_1(df, st.session_state)
     
     elif selected_layer == "Layer 2: Analysis":
