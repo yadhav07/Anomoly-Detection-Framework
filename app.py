@@ -18,6 +18,7 @@ Features:
 """
 from __future__ import annotations
 
+import io
 import json
 import logging
 import os
@@ -41,7 +42,15 @@ from layer4_reporting.blocks.html_report_builder import HTMLReportBuilder
 from layer4_reporting.blocks.pipeline import ReportingPipeline, run_reporting_pipeline
 from layer5_versioning import get_module_info as get_layer5_info
 from layer5_versioning.ui import create_ui_pipeline, render_layer5_ui, record_pipeline_run
-from agent_ui import render_agent_orchestrator_ui, render_eda_copilot_panel
+from agent_ui import (
+    render_agent_layer_1,
+    render_agent_layer_2,
+    render_agent_layer_3,
+    render_agent_layer_4,
+    render_agent_layer_5,
+    render_agent_orchestrator_ui,
+    render_eda_copilot_panel,
+)
 
 # Page configuration
 st.set_page_config(
@@ -166,10 +175,44 @@ def load_synthetic_dataset() -> pd.DataFrame:
     return df
 
 
+def _read_delimited_bytes(raw: bytes) -> pd.DataFrame:
+    """Parse CSV/TSV bytes robustly across delimiters and text encodings."""
+    last_err: Exception | None = None
+    for enc in ("utf-8-sig", "utf-8", "cp1252", "latin1"):
+        for sep in (None, ",", ";", "\t", "|"):
+            try:
+                kwargs: dict = {"encoding": enc}
+                if sep is None:
+                    kwargs.update({"sep": None, "engine": "python"})
+                else:
+                    kwargs["sep"] = sep
+                df = pd.read_csv(io.BytesIO(raw), **kwargs)
+                # Reject bogus single-column parse when another common delimiter splits it cleanly
+                if df.shape[1] == 1 and sep in (",", None):
+                    first_cell = str(df.iloc[0, 0]) if not df.empty else ""
+                    hdr = str(df.columns[0])
+                    if ";" in hdr or ";" in first_cell or "\t" in hdr:
+                        continue
+                if df.shape[1] >= 1:
+                    return df
+            except Exception as exc:
+                last_err = exc
+    raise last_err or ValueError("Unable to parse delimited text file.")
+
+
 def upload_csv_file(uploaded_file) -> pd.DataFrame:
-    """Upload and parse a CSV file."""
+    """Upload and parse a CSV/TSV file (with Excel binary fallback if misnamed)."""
     try:
-        df = pd.read_csv(uploaded_file)
+        if hasattr(uploaded_file, "seek"):
+            uploaded_file.seek(0)
+        raw = uploaded_file.read() if hasattr(uploaded_file, "read") else None
+        if raw is None:
+            df = pd.read_csv(uploaded_file)
+        elif raw[:4] in (b"\xd0\xcf\x11\xe0", b"PK\x03\x04"):
+            df = pd.read_excel(io.BytesIO(raw))
+        else:
+            df = _read_delimited_bytes(raw)
+        df.columns = [str(c) for c in df.columns]
         return df
     except Exception as e:
         st.error(f"Error reading CSV file: {e}")
@@ -179,79 +222,106 @@ def upload_csv_file(uploaded_file) -> pd.DataFrame:
 def upload_parquet_file(uploaded_file) -> pd.DataFrame:
     """Upload and parse a Parquet file."""
     try:
+        if hasattr(uploaded_file, "seek"):
+            uploaded_file.seek(0)
         df = pd.read_parquet(uploaded_file)
+        df.columns = [str(c) for c in df.columns]
         return df
     except Exception as e:
         st.error(f"Error reading Parquet file: {e}")
         return pd.DataFrame()
 
 
+def upload_excel_file(uploaded_file, sheet_name: str | int = 0) -> pd.DataFrame:
+    """Upload and parse an Excel (.xls / .xlsx) file."""
+    try:
+        if hasattr(uploaded_file, "seek"):
+            uploaded_file.seek(0)
+        raw = uploaded_file.read()
+        try:
+            df = pd.read_excel(io.BytesIO(raw), sheet_name=sheet_name)
+        except Exception as exc:
+            # Handle `.xls` files downloaded from UCI/web that are actually CSV/TSV text
+            if raw[:4] not in (b"\xd0\xcf\x11\xe0", b"PK\x03\x04"):
+                df = _read_delimited_bytes(raw)
+            else:
+                raise exc
+        df.columns = [str(c) for c in df.columns]
+        return df
+    except Exception as e:
+        st.error(f"Error reading Excel file: {e}")
+        return pd.DataFrame()
+
+
+def upload_dataset_file(uploaded_file) -> pd.DataFrame | None:
+    """Auto-dispatch uploaded CSV, TSV, Excel (.xls/.xlsx), or Parquet datasets."""
+    name = str(getattr(uploaded_file, "name", "")).lower()
+    if name.endswith(".parquet"):
+        df = upload_parquet_file(uploaded_file)
+    elif name.endswith((".xls", ".xlsx")):
+        sheet: str | int = 0
+        try:
+            if hasattr(uploaded_file, "seek"):
+                uploaded_file.seek(0)
+            raw = uploaded_file.read()
+            if raw[:4] in (b"\xd0\xcf\x11\xe0", b"PK\x03\x04"):
+                xl = pd.ExcelFile(io.BytesIO(raw))
+                if len(xl.sheet_names) > 1:
+                    sheet = st.sidebar.selectbox("Excel sheet", xl.sheet_names, key="excel_sheet_select")
+            if hasattr(uploaded_file, "seek"):
+                uploaded_file.seek(0)
+        except Exception:
+            if hasattr(uploaded_file, "seek"):
+                uploaded_file.seek(0)
+        df = upload_excel_file(uploaded_file, sheet_name=sheet)
+    else:
+        df = upload_csv_file(uploaded_file)
+
+    if df is None or df.empty or df.shape[1] == 0:
+        return None
+    return df
+
+
 # ─── Layer Rendering ───────────────────────────────────────────────────────────
 
 def render_layer_1(df: pd.DataFrame, session: dict) -> dict:
     """Render Layer 1: Data Validation."""
-    st.sidebar.success("✅ Layer 1: Validation" if session["layer_complete"].get("layer1") else "📋 Layer 1: Validation")
-    
-    st.info("### Layer 1: Data Validation")
-    st.caption("Validates data quality, schema compliance, and target consistency.")
-    
-    # Display previous validation results if user returns to Layer 1
-    if session["layer_complete"].get("layer1"):
-        if session.get("pipeline_result") and "validation_report" in session["pipeline_result"]:
-            st.success("✅ Validation complete!")
-            prev_result = session["pipeline_result"]["validation_report"]
-            st.info(f"Target type detected: {prev_result.get('detected_target_type', 'unknown')}")
-            st.info(f"Missing data ratio: {prev_result.get('data_profile', {}).get('missing_ratio', 0):.2%}")
-            if prev_result.get("errors"):
-                st.error(f"Errors: {', '.join(prev_result.get('errors', []))}")
-            if prev_result.get("warnings"):
-                st.warning(f"Warnings: {', '.join(prev_result.get('warnings', []))}")
-    
-    # Validation controls
-    with st.expander("Validation Options", expanded=True):
-        # Initialize from session state, fall back to empty
-        target_col = session.get("target_col", "")
-        timestamp_col = session.get("timestamp_col", "")
-        group_col = session.get("group_col", "")
-        
-        # Dynamically suggest columns from dataframe
+    st.subheader("🛡️ Layer 1: Data Validation")
+    st.caption("Schema compliance, column role detection, and data quality profiling.")
+
+    agent_state = session.get("agent_final_state")
+    if agent_state:
+        render_agent_layer_1(df, agent_state)
+
+    with st.expander("⚙️ Run / Override Validation Manually", expanded=not bool(agent_state)):
+        target_col = session.get("target_col") or ""
+        timestamp_col = session.get("timestamp_col") or ""
+        group_col = session.get("group_col") or ""
         df_columns = list(df.columns) if df is not None else []
-        
-        # Use selectbox with dynamic columns, preserving session state selection
+
         if df_columns:
             default_target_idx = (
                 df_columns.index(target_col)
                 if target_col in df_columns
                 else (df_columns.index("target") if "target" in df_columns else 0)
             )
-            # df_columns.index(target_col) if target_col in df_columns else 0,
-            target_col = st.selectbox(
-                "Target column (anomaly flag)", 
-                df_columns, 
-                default_target_idx,
-                help="Select the binary anomaly flag column"
-            )
+            target_col = st.selectbox("Target column (anomaly flag)", df_columns, default_target_idx)
             timestamp_col = st.selectbox(
-                "Timestamp column (optional)", 
-                [""] + df_columns, 
+                "Timestamp column (optional)",
+                [""] + df_columns,
                 0 if timestamp_col not in df_columns else (df_columns.index(timestamp_col) + 1 if timestamp_col else 0),
-                help="Select timestamp column or leave empty"
             )
             group_col = st.selectbox(
-                "Group/Device ID column (optional)", 
-                [""] + df_columns, 
+                "Group/Device ID column (optional)",
+                [""] + df_columns,
                 0 if group_col not in df_columns else (df_columns.index(group_col) + 1 if group_col else 0),
-                help="Select group/ID column or leave empty"
             )
         else:
-            # No columns yet - use text inputs as fallback
             target_col = st.text_input("Target column (anomaly flag)", value=target_col)
             timestamp_col = st.text_input("Timestamp column (optional)", value=timestamp_col)
             group_col = st.text_input("Group/Device ID column (optional)", value=group_col)
-    
-    if st.button("Run Validation", key="run_layer1_btn"):
-        # Run validation only if not already completed
-        if not session["layer_complete"].get("layer1"):
+
+        if st.button("Run Validation", key="run_layer1_btn"):
             with st.spinner("Validating data..."):
                 result = layer1_validate(
                     df,
@@ -259,354 +329,156 @@ def render_layer_1(df: pd.DataFrame, session: dict) -> dict:
                     timestamp_col=timestamp_col or None,
                     group_col=group_col or None,
                 )
-            
-            # Store results in session
             session["target_col"] = target_col
             session["timestamp_col"] = timestamp_col
             session["group_col"] = group_col
             session["layer_complete"]["layer1"] = True
-            save_session_state()
-            
-            # Store validation result in pipeline_result for persistence across layer switches
             if "pipeline_result" not in session or session["pipeline_result"] is None:
                 session["pipeline_result"] = {}
             session["pipeline_result"]["validation_report"] = result
-            
-            st.success("Validation complete!")
-            st.info(f"Target type detected: {result.get('detected_target_type', 'unknown')}")
-            st.info(f"Missing data ratio: {result.get('data_profile', {}).get('missing_ratio', 0):.2%}")
-            
+            save_session_state()
+            st.success(f"Validation complete! Target type: {result.get('detected_target_type', 'unknown')} | Missing: {result.get('data_profile', {}).get('missing_ratio', 0):.2%}")
             if result.get("errors"):
-                st.error(f"Errors: {', '.join(result.get('errors', []))}")
-            
+                st.error(f"Errors: {', '.join(result['errors'])}")
             if result.get("warnings"):
-                st.warning(f"Warnings: {', '.join(result.get('warnings', []))}")
-    
-    # Move to next layer button - OUTSIDE the Run Validation button block
-    # so it persists across reruns
-    if session["layer_complete"].get("layer1") and not session["layer_complete"].get("layer2"):
-        if st.button("→ Move to Layer 2: Analysis", key="move_to_layer2"):
-            st.session_state["selected_layer"] = "Layer 2: Analysis"
-            st.rerun()
-    
-    # Show dependency info
-    if not session["layer_complete"].get("layer1", False):
-        st.caption("Complete Layer 1 to proceed to Layer 2")
-    
-    return {"target_col": target_col, "timestamp_col": timestamp_col, "group_col": group_col}
+                st.warning(f"Warnings: {', '.join(result['warnings'])}")
+
+    return {"target_col": session.get("target_col"), "timestamp_col": session.get("timestamp_col"), "group_col": session.get("group_col")}
 
 
 def render_layer_2(df: pd.DataFrame, session: dict) -> dict:
-    """Render Layer 2: Analysis."""
-    st.sidebar.success("✅ Layer 2: Analysis" if session["layer_complete"].get("layer2") else "📊 Layer 2: Analysis")
-    
-    st.info("### Layer 2: Exploratory Data Analysis")
-    st.caption("Performs EDA, feature distributions, correlation analysis, and drift detection.")
-    
-    # Display previous EDA results if user returns to Layer 2
-    if session["layer_complete"].get("layer2"):
-        if session.get("eda_report"):
-            st.success("✅ Analysis complete!")
-            profile = session["eda_report"].get("profile", {})
-            if profile:
-                st.info(f"**Row count:** {profile.get('row_count', 0)}")
-                st.info(f"**Column count:** {profile.get('column_count', 0)}")
-                st.info(f"**Memory usage:** {profile.get('memory_usage_mb', 0)} MB")
-            corr = session["eda_report"].get("correlations", {})
-            if corr.get("top_correlated"):
-                st.write("**Top correlations with target:**")
-                for feature, corr in corr["top_correlated"][:5]:
-                    sign = "🔺" if corr > 0 else "🔻"
-                    st.write(f"{feature}: {corr:.4f} {sign}")
-    
-    with st.expander("Analysis Options", expanded=True):
-        target_col = st.text_input("Target column", value=session.get("target_col", ""))
-        method = st.selectbox("Correlation method", ["pearson", "spearman", "kendall"])
-    
-    if st.button("Run Analysis", key="run_layer2_btn"):
-        # Run analysis only if not already completed
-        if not session["layer_complete"].get("layer2"):
-            with st.spinner("Running analysis..."):
-                result = layer2_run(df, target_col=target_col or None)
-            
-            # Store results in session
-            session["eda_report"] = result
-            session["layer_complete"]["layer2"] = True
-            session["target_col"] = target_col
-            save_session_state()
-            
-            st.success("Analysis complete!")
-            
-            # Display profile
-            profile = result.get("profile", {})
-            if profile:
-                st.info(f"**Row count:** {profile.get('row_count', 0)}")
-                st.info(f"**Column count:** {profile.get('column_count', 0)}")
-                st.info(f"**Memory usage:** {profile.get('memory_usage_mb', 0)} MB")
-            
-            # Display correlations
-            corr = result.get("correlations", {})
-            if corr.get("top_correlated"):
-                st.write("**Top correlations with target:**")
-                for feature, corr in corr["top_correlated"][:5]:
-                    sign = "🔺" if corr > 0 else "🔻"
-                    st.write(f"{feature}: {corr:.4f} {sign}")
-        else:
-            st.info("Analysis already completed. Results preserved above.")
-    
-    # Move to next layer button - OUTSIDE the Run Analysis button block
-    if session["layer_complete"].get("layer2") and not session["layer_complete"].get("layer3"):
-        if st.button("→ Move to Layer 3: Modelling", key="move_to_layer3"):
-            st.session_state["selected_layer"] = "Layer 3: Modelling"
-            st.rerun()
+    """Render Layer 2: Analysis & PandasAI EDA Copilot."""
+    st.subheader("🔬 Layer 2: Exploratory Data Analysis & Gate")
+    st.caption("Column statistics, correlations, IQR outliers, feature verification gate, and PandasAI EDA Copilot.")
 
-    st.divider()
-    render_eda_copilot_panel(
-        df=df,
-        target_col=target_col or None,
-        key_prefix="standalone_l2_copilot",
-    )
-    
-    # Dependency info
-    l1_complete = session["layer_complete"].get("layer1", False)
-    l2_complete = session["layer_complete"].get("layer2", False)
-    if not l1_complete:
-        st.caption("Complete Layer 1 before Layer 2")
-    elif not l2_complete and l1_complete:
-        st.caption("Complete Layer 2 before Layer 3")
-    
-    return {"target_col": target_col}
+    agent_state = session.get("agent_final_state")
+    if agent_state:
+        render_agent_layer_2(df, agent_state)
+    else:
+        if session["layer_complete"].get("layer2") and session.get("eda_report"):
+            profile = session["eda_report"].get("profile", {})
+            c1, c2, c3 = st.columns(3)
+            c1.metric("Rows", profile.get("row_count", 0))
+            c2.metric("Columns", profile.get("column_count", 0))
+            c3.metric("Memory (MB)", profile.get("memory_usage_mb", 0))
+
+        with st.expander("⚙️ Run Manual Analysis", expanded=True):
+            target_col = st.text_input("Target column", value=session.get("target_col") or "")
+            if st.button("Run Analysis", key="run_layer2_btn"):
+                with st.spinner("Running analysis..."):
+                    result = layer2_run(df, target_col=target_col or None)
+                session["eda_report"] = result
+                session["layer_complete"]["layer2"] = True
+                session["target_col"] = target_col
+                save_session_state()
+                st.success("Analysis complete!")
+
+        st.divider()
+        render_eda_copilot_panel(
+            df=df,
+            target_col=session.get("target_col") or None,
+            key_prefix="standalone_l2_copilot",
+        )
+
+    return {"target_col": session.get("target_col")}
 
 
 def render_layer_3(df: pd.DataFrame, session: dict) -> dict:
     """Render Layer 3: Modelling."""
-    st.sidebar.success("✅ Layer 3: Modelling" if session["layer_complete"].get("layer3") else "📈 Layer 3: Modelling")
-    
-    st.info("### Layer 3: Modelling - Anomaly Detection Pipeline")
-    st.caption("Runs the full 6-block modelling pipeline with CV selector, TabPFN, decision engine, adaptive baseline, AutoGluon ensemble, and unified summary.")
-    
-    with st.expander("Pipeline Options", expanded=True):
-        target_col = st.text_input("Target column (anomaly flag)", value=session.get("target_col", "target"))
-        timestamp_col = st.text_input("Timestamp column (optional)", value=session.get("timestamp_col", ""))
-        domain = st.selectbox("DKB Domain", ["general", "finance_fraud", "iot_streaming"], index=["general", "finance_fraud", "iot_streaming"].index(session.get("domain", "general")))
-        use_streaming = st.checkbox("Low-latency streaming mode", value=session.get("use_streaming", False))
+    st.subheader("⚙️ Layer 3: Anomaly Detection Modelling")
+    st.caption("Model routing, evaluation metrics, feature importance, anomaly score stream, and CSV export.")
+
+    agent_state = session.get("agent_final_state")
+    if agent_state:
+        render_agent_layer_3(df, agent_state)
+
+    with st.expander("⚙️ Run / Override Modelling Manually", expanded=not bool(agent_state)):
+        target_col = st.text_input("Target column (anomaly flag)", value=session.get("target_col") or "target")
+        timestamp_col = st.text_input("Timestamp column (optional)", value=session.get("timestamp_col") or "")
+        dom_list = ["general", "finance_fraud", "iot_streaming"]
+        cur_dom = session.get("domain", "general")
+        domain = st.selectbox("DKB Domain", dom_list, index=dom_list.index(cur_dom) if cur_dom in dom_list else 0)
+        use_streaming = st.checkbox("Low-latency streaming mode", value=bool(session.get("use_streaming", False)))
         threshold = st.slider("Anomaly probability threshold", 0.0, 1.0, float(session.get("threshold", 0.5)))
-    
-    col1, col2 = st.columns([1, 1])
-    with col1:
-        run_pipeline_btn = st.button("▶️ Run Anomaly Detection Pipeline", key="run_pipeline_btn")
-    with col2:
-        clear_cache_btn = st.button("🗑️ Clear Cache", key="clear_cache_btn")
-    
-    if run_pipeline_btn:
-        with st.spinner("Running anomaly detection pipeline..."):
-            try:
-                # Prepare data
-                target_col_name = target_col if target_col else None
-                timestamp_col_name = timestamp_col if timestamp_col else None
-                
+
+        if st.button("▶️ Run Anomaly Detection Pipeline", key="run_pipeline_btn"):
+            with st.spinner("Running anomaly detection pipeline..."):
                 result = run_pipeline(
                     df=df,
-                    target_col=target_col_name,
-                    timestamp_col=timestamp_col_name,
+                    target_col=target_col or None,
+                    timestamp_col=timestamp_col or None,
                     domain=domain,
                     use_streaming=use_streaming,
                     save_results=False,
+                    threshold=threshold,
                 )
-                
-                # Store results in session
-                session["pipeline_result"] = result
-                session["layer_complete"]["layer3"] = True
-                session["domain"] = domain
-                session["threshold"] = threshold
-                session["target_col"] = target_col
-                save_session_state()
-                
-                st.success("✅ Pipeline completed successfully!")
-                
-                # Display results
-                if result:
-                    col_a, col_b, col_c, col_d = st.columns(4)
-                    champion = result.get("champion_model", "N/A")
-                    anomaly_count = result.get("anomaly_count", 0)
-                    cv_strategy = result.get("cv_metadata", {}).get("strategy", "N/A")
-                    primary_metric = result.get("evaluation_metrics", {}).get("f1", result.get("evaluation_metrics", {}).get("roc_auc", 0))
-                    
-                    with col_a:
-                        st.metric("Champion Model", champion)
-                    with col_b:
-                        st.metric("Detected Anomalies", anomaly_count)
-                    with col_c:
-                        st.metric("CV Strategy", cv_strategy)
-                    with col_d:
-                        st.metric("Primary Metric", f"{primary_metric:.4f}")
-                    
-                    # Show routing decision
-                    routing = result.get("routing_decision", {})
-                    if routing:
-                        st.info(f"**Routing Decision**: {routing.get('decision', 'unknown')}")
-                    
-                    # Show feature importance if available
-                    importances = result.get("feature_importance")
-                    if importances:
-                        st.write("**Feature Importance (top 5):**")
-                        for feat, imp in list(importances.items())[:5]:
-                            st.write(f"• {feat}: {imp:.4f}")
-            
-            except Exception as e:
-                st.error(f"❌ Pipeline error: {str(e)}")
-                import traceback
-                st.exception(traceback.format_exc())
-    
-    # Display previous pipeline results if user returns to Layer 3
-    if session["layer_complete"].get("layer3") and session.get("pipeline_result"):
-        st.success("✅ Pipeline previously completed!")
-        prev_result = session["pipeline_result"]
-        col_a, col_b, col_c, col_d = st.columns(4)
-        champion = prev_result.get("champion_model", "N/A")
-        anomaly_count = prev_result.get("anomaly_count", 0)
-        cv_strategy = prev_result.get("cv_metadata", {}).get("strategy", "N/A")
-        primary_metric = prev_result.get("evaluation_metrics", {}).get("f1", prev_result.get("evaluation_metrics", {}).get("roc_auc", 0))
-        
-        with col_a:
-            st.metric("Champion Model", champion)
-        with col_b:
-            st.metric("Detected Anomalies", anomaly_count)
-        with col_c:
-            st.metric("CV Strategy", cv_strategy)
-        with col_d:
-            st.metric("Primary Metric", f"{primary_metric:.4f}")
-        
-        routing = prev_result.get("routing_decision", {})
-        if routing:
-            st.info(f"**Routing Decision**: {routing.get('decision', 'unknown')}")
-    
-    # Move to next layer button - OUTSIDE the Run Pipeline button block
-    if session["layer_complete"].get("layer3") and not session["layer_complete"].get("layer4"):
-        if st.button("→ Move to Layer 4: Reporting", key="move_to_layer4"):
-            st.session_state["selected_layer"] = "Layer 4: Reporting"
-            st.rerun()
-    
-    # Dependency info
-    l1 = session["layer_complete"].get("layer1", False)
-    l2 = session["layer_complete"].get("layer2", False)
-    if not l1:
-        st.caption("Complete Layer 1 first")
-    elif not l2 and l1:
-        st.caption("Complete Layer 2 before Layer 3")
-    if session.get("pipeline_result"):
-        st.caption("💡 Run Layer 4 to generate reports")
-    
-    return {"target_col": target_col, "timestamp_col": timestamp_col, "domain": domain, "use_streaming": use_streaming, "threshold": threshold}
+            session["pipeline_result"] = result
+            session["layer_complete"]["layer3"] = True
+            session["domain"] = domain
+            session["threshold"] = threshold
+            session["target_col"] = target_col
+            save_session_state()
+            st.success(f"Completed! Champion: {result.get('champion_model', 'N/A')} | Anomalies: {result.get('anomaly_count', 0)}")
+
+    return {"target_col": session.get("target_col")}
 
 
 def render_layer_4(df: pd.DataFrame, session: dict) -> dict:
     """Render Layer 4: Reporting."""
-    st.sidebar.success("✅ Layer 4: Reporting" if session["layer_complete"].get("layer4") else "📝 Layer 4: Reporting")
-    
-    st.info("### Layer 4: Reporting")
-    st.caption("Generates reports, dashboards, and export formats (PDF, HTML, Excel).")
-    
-    # Check if pipeline has been run
+    st.subheader("📝 Layer 4: Executive HTML Report")
+    st.caption("Feature attribution narrative and downloadable interactive HTML report.")
+
+    agent_state = session.get("agent_final_state")
+    if agent_state:
+        render_agent_layer_4(agent_state)
+        return {"report_generated": True}
+
     if not session.get("pipeline_result"):
-        st.warning("⚠️ Run Layer 3 pipeline first to generate reporting data.")
-        if st.button("Run Layer 3 First", key="run_layer3_for_reporting"):
-            st.info("Please run Layer 3 pipeline first.")
+        st.info("👉 Run **🤖 Autonomous Agent** or **Layer 3: Modelling** first to generate a report.")
         return {"report_generated": False}
-    
-    # Check if Layer 4 module is implemented
-    try:
-        from layer4_reporting.blocks.html_report_builder import HTMLReportBuilder
-        from layer4_reporting.blocks.pipeline import ReportingPipeline
-        layer4_implemented = True
-    except ImportError as e:
-        st.warning(f"Layer 4 import failed: {str(e)}")
-        layer4_implemented = False
-    
-    if not layer4_implemented:
-        st.info("### Layer 4: Reporting")
-        st.caption("Generates reports, dashboards, and export formats (PDF, HTML, Excel).")
-        st.info("Layer 4 module files contain implementation for teammate.")
-        if st.button("Generate Report", key="run_layer4_btn"):
-            st.info("Layer 4 reporting module implementation needed.")
-        return {"report_generated": False}
-    
-    # Run reporting
+
     with st.spinner("Generating report..."):
-        try:
-            pipeline = ReportingPipeline()
-            result = pipeline.run(
-                session["pipeline_result"],
-                feature_names=session.get("pipeline_result", {}).get("feature_names"),
-            )
-        except Exception as e:
-            st.error(f"❌ Report generation error: {str(e)}")
-            raise
-    
-    st.success("Report generated successfully!")
-    
-    # Display download link
-    if result.get("html"):
-        st.download_button(
-            label="Download HTML Report",
-            data=result["html"],
-            file_name="anomaly_detection_report.html",
-            mime="text/html",
+        pipeline = ReportingPipeline()
+        result = pipeline.run(
+            session["pipeline_result"],
+            feature_names=session.get("pipeline_result", {}).get("feature_names"),
         )
-    
-    if result.get("summary"):
-        st.write("**Report Summary:**")
-        st.write(result["summary"])
-    
     session["layer_complete"]["layer4"] = True
     save_session_state()
-    
-    # Move to next layer button - OUTSIDE the reporting block
-    if session["layer_complete"].get("layer4") and not session["layer_complete"].get("layer5"):
-        if st.button("→ Move to Layer 5: Versioning", key="move_to_layer5"):
-            st.session_state["selected_layer"] = "Layer 5: Versioning"
-            st.rerun()
-    
-    # Dependency info
-    l3 = session["layer_complete"].get("layer3", False)
-    l4 = session["layer_complete"].get("layer4", False)
-    if not l3:
-        st.caption("Complete Layer 3 first before Layer 4")
-    elif not l4 and l3:
-        st.caption("Complete Layer 4 before Layer 5")
-    
+    if result.get("summary") and isinstance(result["summary"], dict):
+        st.info(f"**{result['summary'].get('headline', '')}**\n\n{result['summary'].get('narrative', '')}")
+    if result.get("html"):
+        st.download_button("💾 Download HTML Report", data=result["html"], file_name="anomaly_detection_report.html", mime="text/html")
     return {"report_generated": True}
 
 
 def render_layer_5(df: pd.DataFrame, session: dict) -> dict:
-    """Render Layer 5: Versioning and Concerns - Full implementation per PDF plan."""
-    st.sidebar.success("✅ Layer 5: Versioning" if session["layer_complete"].get("layer5") else "📦 Layer 5: Versioning")
-    
-    st.info("### Layer 5: Versioning and Concerns")
-    st.caption("AI Flow Tracking, Check Points, Drift Detection, Structured Logging, Feature Registry, and Local Security.")
-    
-    # Initialize Layer 5 pipeline
+    """Render Layer 5: Versioning, Security & Drift."""
+    st.subheader("📦 Layer 5: Versioning, Security & Drift")
+    st.caption("MLflow tracking, PII protection, read-only checkpoints, feature store, and drift monitoring.")
+
+    agent_state = session.get("agent_final_state")
     try:
         pipe = create_ui_pipeline()
     except Exception as e:
         st.error(f"Failed to initialize Layer 5 pipeline: {e}")
         return {"layer5_accessible": False}
-    
-    # Check if layer 4 is complete
+
+    if agent_state:
+        tab_run_l5, tab_tools_l5 = st.tabs(["📊 Autonomous Run Lineage & Drift", "🛠️ Interactive MLOps Workbench"])
+        with tab_run_l5:
+            render_agent_layer_5(agent_state)
+        with tab_tools_l5:
+            render_layer5_ui(pipe, df, session)
+        return {"layer5_accessible": True}
+
     if not session["layer_complete"].get("layer4", False):
-        st.warning("⚠️ Complete Layer 4 first before proceeding to Layer 5.")
-        if st.button("Complete Layer 4 first", key="complete_layer4"):
-            st.info("Please complete Layer 4 first.")
+        st.info("👉 Run **🤖 Autonomous Agent** first, or complete Layers 1–4 before running Layer 5 manually.")
         return {"layer5_accessible": False}
-    
-    # Render the full Layer 5 UI from ui.py
+
     render_layer5_ui(pipe, df, session)
-    
     session["layer_complete"]["layer5"] = True
     save_session_state()
-    
-    st.info("🎉 Layer 5: Versioning complete! All layers finished.")
-    
     return {"layer5_accessible": True}
 
 
@@ -618,47 +490,49 @@ def render_sidebar() -> dict:
     st.sidebar.header("📁 Data Input")
     data_source = st.sidebar.radio(
         "Select data source",
-        ["Built-in Synthetic Anomaly Dataset", "Upload .csv file", "Upload .parquet file"]
+        ["Built-in Synthetic Anomaly Dataset", "Upload File (CSV / Excel / Parquet)"],
     )
-    
+
     df = None
     if data_source == "Built-in Synthetic Anomaly Dataset":
         df = load_synthetic_dataset()
         st.sidebar.success(f"Loaded synthetic dataset: {df.shape[0]} rows, {df.shape[1]} columns")
-    elif data_source == "Upload .csv file":
-        uploaded_file = st.sidebar.file_uploader("Choose a CSV file", type=["csv"])
+    else:
+        uploaded_file = st.sidebar.file_uploader(
+            "Choose CSV, Excel (.xls/.xlsx), or Parquet",
+            type=["csv", "tsv", "txt", "xls", "xlsx", "parquet"],
+        )
         if uploaded_file is not None:
-            df = upload_csv_file(uploaded_file)
-            st.sidebar.success(f"Loaded CSV: {df.shape[0]} rows, {df.shape[1]} columns")
-    elif data_source == "Upload .parquet file":
-        uploaded_file = st.sidebar.file_uploader("Choose a Parquet file", type=["parquet"])
-        if uploaded_file is not None:
-            df = upload_parquet_file(uploaded_file)
-            st.sidebar.success(f"Loaded Parquet: {df.shape[0]} rows, {df.shape[1]} columns")
+            df = upload_dataset_file(uploaded_file)
+            if df is not None:
+                st.sidebar.success(f"Loaded {uploaded_file.name}: {df.shape[0]} rows, {df.shape[1]} columns")
+            else:
+                st.sidebar.error("Could not parse any rows/columns from the uploaded file.")
     
     # Layer selection
     st.sidebar.header("🧭 Framework Layers")
-    layer_options = {
-        "🤖 Autonomous Agent (All 5 Layers)": "🤖 Autonomous Agent (All 5 Layers)",
-        "Layer 1: Validation": "Layer 1: Validation",
-        "Layer 2: Analysis": "Layer 2: Analysis",
-        "Layer 3: Modelling": "Layer 3: Modelling",
-        "Layer 4: Reporting": "Layer 4: Reporting",
-        "Layer 5: Versioning": "Layer 5: Versioning",
-    }
-    
-    # Use session state selected_layer or default to Autonomous Agent
-    # list(layer_options.keys()).index(st.session_state.get("selected_layer", "Layer 1: Validation")),
+    layer_options = [
+        "🤖 Autonomous Agent (All 5 Layers)",
+        "Layer 1: Validation",
+        "Layer 2: Analysis",
+        "Layer 3: Modelling",
+        "Layer 4: Reporting",
+        "Layer 5: Versioning",
+    ]
     current_layer = st.session_state.get("selected_layer", "🤖 Autonomous Agent (All 5 Layers)")
     if current_layer not in layer_options:
         current_layer = "🤖 Autonomous Agent (All 5 Layers)"
-    default_index = list(layer_options.keys()).index(current_layer)
-    
+    default_index = layer_options.index(current_layer)
+
     selected_layer = st.sidebar.radio(
         "Select a layer",
-        options=list(layer_options.keys()),
+        options=layer_options,
         index=default_index,
+        key="sidebar_layer_radio",
     )
+    st.session_state["selected_layer"] = selected_layer
+    if st.session_state.get("agent_final_state"):
+        st.sidebar.caption("✅ Agent run ready — click any Layer above to inspect.")
 
     if st.sidebar.button("🔄 Reset Session / New Run", key="sidebar_reset_btn"):
         for k in (

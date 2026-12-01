@@ -193,9 +193,11 @@ def render_layer5_ui(
                     feat_df = ckpt_res["dataframe"]
                     if len(feature_cols) >= 2 and "l5_interaction_ratio" in feat_df.columns:
                         c0, c1 = feature_cols[0], feature_cols[1]
+                        q0 = f"`{c0}`" if not str(c0).isidentifier() else str(c0)
+                        q1 = f"`{c1}`" if not str(c1).isidentifier() else str(c1)
                         pipe.register_engineered_features(
                             df=feat_df,
-                            definitions={"l5_interaction_ratio": f"{c0} / (abs({c1}) + 1.0)"},
+                            definitions={"l5_interaction_ratio": f"{q0} / (abs({q1}) + 1.0)"},
                             dependencies_map={"l5_interaction_ratio": [c0, c1]},
                             nan_strategy="mean",
                             scaling="standard",

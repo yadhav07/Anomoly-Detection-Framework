@@ -12,6 +12,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import re
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -30,12 +31,49 @@ def _utc_now_iso() -> str:
 
 
 def _safe_eval_expression(df: pd.DataFrame, expr: str) -> pd.Series:
-    """Safely evaluate simple arithmetic feature expressions over DataFrame columns.
+    """Safely evaluate arithmetic feature expressions over DataFrame columns.
 
-    Supports +, -, *, /, //, %, **, unary +/-, parentheses, numeric literals,
-    and column names present in ``df``.
+    Supports +, -, *, /, //, %, **, unary +/-, abs(...), parentheses, numeric literals,
+    backtick-quoted column names (e.g. `` `Reason for absence` ``), and exact unquoted
+    column names (including names with spaces or punctuation).
     """
-    tree = ast.parse(expr, mode="eval")
+    alias_to_col: dict[str, Any] = {}
+    counter = 0
+
+    def _next_alias(col_name: Any) -> str:
+        nonlocal counter
+        alias = f"__col_{counter}__"
+        counter += 1
+        alias_to_col[alias] = col_name
+        return alias
+
+    rewritten = str(expr).strip()
+
+    # 1. Replace explicit backtick-quoted column names first: `Work load Average/day `
+    def _replace_backtick(match: re.Match[str]) -> str:
+        col_name = match.group(1)
+        if col_name not in df.columns:
+            raise KeyError(f"Dependency column {col_name!r} missing from input DataFrame")
+        return _next_alias(col_name)
+
+    rewritten = re.sub(r"`([^`]+)`", _replace_backtick, rewritten)
+
+    # 2. Replace unquoted non-identifier column names (longest match first) so columns
+    # with spaces, slashes, parens, hyphens, etc. evaluate cleanly via Python AST.
+    non_ident_cols = sorted(
+        [c for c in df.columns if not (isinstance(c, str) and c.isidentifier())],
+        key=lambda c: len(str(c)),
+        reverse=True,
+    )
+    for col_name in non_ident_cols:
+        col_str = str(col_name)
+        if col_str and col_str in rewritten:
+            pattern = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(col_str)}(?![A-Za-z0-9_])")
+            if pattern.search(rewritten):
+                alias = _next_alias(col_name)
+                rewritten = pattern.sub(alias, rewritten)
+
+    tree = ast.parse(rewritten, mode="eval")
     allowed_binops = (
         ast.Add,
         ast.Sub,
@@ -53,9 +91,19 @@ def _safe_eval_expression(df: pd.DataFrame, expr: str) -> pd.Series:
         if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
             return node.value
         if isinstance(node, ast.Name):
+            if node.id in alias_to_col:
+                return pd.to_numeric(df[alias_to_col[node.id]], errors="coerce")
             if node.id not in df.columns:
                 raise KeyError(f"Dependency column {node.id!r} missing from input DataFrame")
-            return df[node.id]
+            return pd.to_numeric(df[node.id], errors="coerce")
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "abs"
+            and len(node.args) == 1
+            and not node.keywords
+        ):
+            return abs(_eval(node.args[0]))
         if isinstance(node, ast.BinOp) and isinstance(node.op, allowed_binops):
             left = _eval(node.left)
             right = _eval(node.right)
@@ -250,7 +298,8 @@ class FeatureRegistryClient:
         stats = self._compute_stats(series)
         nan_cfg, scale_cfg = self._fit_nan_and_scaling(series, nan_strategy, scaling, stats)
 
-        parquet_path = self.data_dir / f"{name}__{version}.parquet"
+        safe_file_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", str(name)).strip("._-") or "feature"
+        parquet_path = self.data_dir / f"{safe_file_stem}__{version}.parquet"
         if parquet_path.exists():
             unlock_file_writable(parquet_path)
         out_df.to_parquet(parquet_path, index=False, compression=self.compression)

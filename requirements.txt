@@ -17,3 +17,5 @@ pydantic
 joblib
 scipy
 statsmodels
+xlrd>=2.0.1
+openpyxl>=3.1.0

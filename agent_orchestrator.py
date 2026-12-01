@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import time
 from typing import Any, Iterator, Literal, TypedDict
 import uuid
@@ -110,6 +111,71 @@ def _infer_domain(df: pd.DataFrame, requested_domain: str) -> tuple[str, str]:
     return "general", "Auto-detected 'general' tabular domain."
 
 
+def _is_id_column(col: Any) -> bool:
+    """Return True if a column name looks like an identifier rather than a predictive feature."""
+    col_l = re.sub(r"\s+", "_", str(col).strip().lower())
+    if col_l in {"id", "row_id", "index", "idx", "kepid", "uid", "uuid", "record_id"}:
+        return True
+    if col_l.endswith(("_id", "_nr", "_idx")) or col_l.startswith(("id_", "record_#")):
+        return True
+    if re.fullmatch(r"(id|record)[_#]*\d*", col_l):
+        return True
+    return False
+
+
+def _is_likely_timestamp_column(df: pd.DataFrame, col: Any) -> bool:
+    """Detect genuine datetime or time-index columns without flagging duration measurements."""
+    series = df[col]
+    if pd.api.types.is_datetime64_any_dtype(series):
+        return True
+
+    col_l = re.sub(r"[\s\-]+", "_", str(col).strip().lower())
+    duration_hints = (
+        "service_time",
+        "absenteeism_time",
+        "lead_time",
+        "wait_time",
+        "response_time",
+        "cycle_time",
+        "processing_time",
+        "in_hours",
+        "duration",
+        "elapsed",
+    )
+    if any(dur in col_l for dur in duration_hints):
+        return False
+
+    exact_ts = {"time", "date", "ts", "dt", "step"}
+    ts_tokens = (
+        "timestamp",
+        "datetime",
+        "created_at",
+        "updated_at",
+        "event_time",
+        "event_date",
+        "time_in_cycles",
+        "cycle",
+        "epoch",
+        "date",
+    )
+    has_kw = (
+        col_l in exact_ts
+        or any(tok in col_l for tok in ts_tokens)
+        or col_l.endswith(("_time", "_date", "_ts", "_dt", "_at"))
+    )
+    if not has_kw:
+        return False
+
+    if pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
+        return True
+
+    sample = series.dropna().astype(str).head(50)
+    if sample.empty:
+        return False
+    parsed = pd.to_datetime(sample, errors="coerce")
+    return float(parsed.notna().mean()) >= 0.8
+
+
 def _detect_roles(
     df: pd.DataFrame,
     target_col: str | None,
@@ -118,29 +184,70 @@ def _detect_roles(
 ) -> tuple[str | None, str | None, str | None]:
     resolved_target = target_col if (target_col and target_col in df.columns) else None
     if resolved_target is None:
-        for preferred in ("target", "anomaly", "is_anomaly", "anomaly_flag", "label", "fraud", "is_fraud", "fault"):
+        preferred_targets = (
+            "target",
+            "anomaly",
+            "is_anomaly",
+            "anomaly_flag",
+            "label",
+            "fraud",
+            "is_fraud",
+            "fault",
+            "disposition",
+            "koi_disposition",
+            "outcome",
+            "churn",
+            "default",
+            "diagnosis",
+        )
+        for preferred in preferred_targets:
             for col in df.columns:
-                if str(col).lower() == preferred:
+                if str(col).strip().lower() == preferred:
                     resolved_target = col
                     break
             if resolved_target:
                 break
+    binary_tokens = {
+        "0",
+        "1",
+        "true",
+        "false",
+        "yes",
+        "no",
+        "y",
+        "n",
+        "0.0",
+        "1.0",
+        "confirmed",
+        "false positive",
+        "positive",
+        "negative",
+        "anomaly",
+        "normal",
+        "pass",
+        "fail",
+        "fraud",
+        "legit",
+        "fault",
+        "healthy",
+        "present",
+        "absent",
+        "malignant",
+        "benign",
+    }
     if resolved_target is None:
         for col in df.columns:
-            col_l = str(col).lower()
-            if col_l in ("id", "row_id") or col_l.endswith("_id"):
+            if _is_id_column(col):
                 continue
             uniq = df[col].dropna().unique()
-            if len(uniq) == 2 and set(map(lambda x: str(x).strip().lower(), uniq)).issubset({"0", "1", "true", "false", "yes", "no", "0.0", "1.0"}):
+            if len(uniq) == 2 and set(map(lambda x: str(x).strip().lower(), uniq)).issubset(binary_tokens):
                 resolved_target = col
                 break
 
     resolved_ts = timestamp_col if (timestamp_col and timestamp_col in df.columns) else None
     if resolved_ts is None:
         for col in df.columns:
-            if pd.api.types.is_datetime64_any_dtype(df[col]) or any(
-                k in str(col).lower() for k in ("timestamp", "datetime", "date", "time")
-            ):
+            if _is_likely_timestamp_column(df, col):
                 resolved_ts = col
                 break
 
@@ -148,7 +255,7 @@ def _detect_roles(
     if resolved_grp is None:
         for col in df.columns:
             if col != resolved_target and any(
-                k in str(col).lower() for k in ("device_id", "group", "machine_id", "user_id", "cell_id")
+                k in str(col).lower() for k in ("device_id", "group", "machine_id", "user_id", "cell_id", "unit_nr", "engine_id")
             ):
                 resolved_grp = col
                 break
@@ -292,10 +399,22 @@ class AgentBrain:
         domain: str,
     ) -> tuple[AgentFeaturePlan, bool, str | None]:
         """Generate domain-aware + skewness/correlation-ranked feature proposals."""
+        def _quote_col(col_name: Any) -> str:
+            s = str(col_name)
+            return s if s.isidentifier() else f"`{s}`"
+
+        def _safe_feat_name(raw_name: str) -> str:
+            cleaned = re.sub(r"[^A-Za-z0-9_]+", "_", str(raw_name)).strip("_")
+            if not cleaned or cleaned[0].isdigit():
+                cleaned = f"feat_{cleaned or 'x'}"
+            return cleaned[:64]
+
         num_cols = [
             c
             for c in df.select_dtypes(include=[np.number]).columns
-            if c not in {target_col, "id", "row_id"} and not str(c).lower().endswith("_id")
+            if c != target_col
+            and not _is_id_column(c)
+            and df[c].nunique(dropna=True) > 1
         ]
         proposals: list[FeatureProposalItem] = []
 
@@ -308,12 +427,13 @@ class AgentBrain:
         debt_col = next((v for k, v in cols_map.items() if "debt" in k), None)
 
         if volt_col and curr_col:
+            qv, qc = _quote_col(volt_col), _quote_col(curr_col)
             proposals.append(
                 FeatureProposalItem(
                     name="electrical_power_proxy",
                     operation="multiply",
-                    inputs=[volt_col, curr_col],
-                    expression=f"{volt_col} * {curr_col}",
+                    inputs=[str(volt_col), str(curr_col)],
+                    expression=f"{qv} * {qc}",
                     reason="IoT physical law P = V * I captures load anomalies.",
                 )
             )
@@ -321,28 +441,30 @@ class AgentBrain:
                 FeatureProposalItem(
                     name="resistance_proxy",
                     operation="ratio",
-                    inputs=[volt_col, curr_col],
-                    expression=f"{volt_col} / (({curr_col} ** 2 + 0.01) ** 0.5)",
+                    inputs=[str(volt_col), str(curr_col)],
+                    expression=f"{qv} / (({qc} ** 2 + 0.01) ** 0.5)",
                     reason="IoT physical law R = V / I detects internal degradation.",
                 )
             )
         if temp_col and curr_col:
+            qt, qc = _quote_col(temp_col), _quote_col(curr_col)
             proposals.append(
                 FeatureProposalItem(
                     name="thermal_load_index",
                     operation="multiply",
-                    inputs=[temp_col, curr_col],
-                    expression=f"{temp_col} * ({curr_col} ** 2 + 1.0) ** 0.5",
+                    inputs=[str(temp_col), str(curr_col)],
+                    expression=f"{qt} * ({qc} ** 2 + 1.0) ** 0.5",
                     reason="Thermal stress interaction (temperature x current magnitude).",
                 )
             )
         if inc_col and debt_col:
+            qi, qd = _quote_col(inc_col), _quote_col(debt_col)
             proposals.append(
                 FeatureProposalItem(
                     name="ratio_income_debt",
                     operation="ratio",
-                    inputs=[inc_col, debt_col],
-                    expression=f"{inc_col} / (({debt_col} ** 2 + 1.0) ** 0.5)",
+                    inputs=[str(inc_col), str(debt_col)],
+                    expression=f"{qi} / (({qd} ** 2 + 1.0) ** 0.5)",
                     reason="Finance solvency ratio between income and debt.",
                 )
             )
@@ -355,21 +477,23 @@ class AgentBrain:
                 if c not in ranked_cols:
                     ranked_cols.append(c)
             c0, c1 = ranked_cols[0], ranked_cols[1]
+            q0, q1 = _quote_col(c0), _quote_col(c1)
+            n0, n1 = _safe_feat_name(str(c0)), _safe_feat_name(str(c1))
             proposals.append(
                 FeatureProposalItem(
-                    name=f"{c0}_div_{c1}",
+                    name=f"{n0}_div_{n1}",
                     operation="ratio",
-                    inputs=[c0, c1],
-                    expression=f"{c0} / (({c1} ** 2 + 1.0) ** 0.5)",
+                    inputs=[str(c0), str(c1)],
+                    expression=f"{q0} / (({q1} ** 2 + 1.0) ** 0.5)",
                     reason=f"Top statistical interaction ratio between {c0} and {c1}.",
                 )
             )
             proposals.append(
                 FeatureProposalItem(
-                    name=f"{c0}_x_{c1}",
+                    name=f"{n0}_x_{n1}",
                     operation="multiply",
-                    inputs=[c0, c1],
-                    expression=f"{c0} * {c1}",
+                    inputs=[str(c0), str(c1)],
+                    expression=f"{q0} * {q1}",
                     reason=f"Multiplicative interaction for joint extreme detection ({c0} x {c1}).",
                 )
             )

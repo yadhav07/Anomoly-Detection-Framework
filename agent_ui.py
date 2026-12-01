@@ -365,20 +365,19 @@ def _render_hero_header(df: pd.DataFrame, domain: str, agent_mode_label: str) ->
     mem_mb = df.memory_usage(deep=True).sum() / (1024 * 1024)
     n_num = int(df.select_dtypes(include="number").shape[1])
     raw = f"""
-<div class="paf-hero">
+<div class="paf-hero" style="padding: 14px 18px; margin-bottom: 12px;">
     <div class="paf-hero-top">
         <div>
-            <div class="paf-hero-title">🤖 Autonomous 5-Layer LangGraph Agent</div>
+            <div class="paf-hero-title">🤖 Autonomous 5-Layer Agentic AI</div>
             <p class="paf-hero-sub">
-                Supervisor Agent inspects your data, executes Layers 1 → 5 autonomously, self-repairs failed features at the Verification Gate, routes the optimal ML pipeline, builds SHAP/HTML insights, and locks Layer 5 MLOps lineage.
+                One-click autonomous validation, EDA, self-repairing feature engineering, ML anomaly detection, reporting &amp; drift MLOps.
             </p>
         </div>
         <div class="paf-pill-row">
-            <span class="paf-pill">📊 {len(df):,} Rows × {df.shape[1]} Cols</span>
+            <span class="paf-pill">📊 {len(df):,} × {df.shape[1]}</span>
             <span class="paf-pill">🔢 {n_num} Numeric</span>
             <span class="paf-pill">💾 {mem_mb:.2f} MB</span>
-            <span class="paf-pill">🧭 DKB: {html.escape(str(domain))}</span>
-            <span class="paf-pill">🧠 {html.escape(agent_mode_label)}</span>
+            <span class="paf-pill">🧭 {html.escape(str(domain))}</span>
         </div>
     </div>
 </div>
@@ -766,14 +765,377 @@ def render_eda_copilot_panel(
                     st.code(res["code"], language="python")
 
 
+def render_agent_layer_1(df: pd.DataFrame, state: dict[str, Any]) -> None:
+    """Render clean Layer 1: Validation results from an Autonomous Agent run."""
+    v_rep = state.get("validation_report") or {}
+    strat = state.get("strategy_plan") or {}
+    profile = v_rep.get("data_profile") or {}
+
+    c_v1, c_v2, c_v3, c_v4 = st.columns(4)
+    c_v1.metric("Verdict", str(state.get("validation_status", "-")))
+    c_v2.metric("Resolved Domain", str(state.get("domain", "-")))
+    c_v3.metric("Target Column", str(state.get("target_col") or "Unlabeled"))
+    c_v4.metric("Missing Ratio", f"{float(profile.get('missing_ratio', 0.0)):.2%}")
+
+    c_v5, c_v6, c_v7, c_v8 = st.columns(4)
+    c_v5.metric("Rows Validated", f"{int(profile.get('row_count', len(df))):,}")
+    c_v6.metric("Columns Checked", str(profile.get("column_count", df.shape[1])))
+    c_v7.metric("Detected Target Type", str(v_rep.get("detected_target_type", "-")).title())
+    c_v8.metric("Timestamp / Group", f"{state.get('timestamp_col') or '-'} / {state.get('group_col') or '-'}")
+
+    if strat:
+        st.info(
+            f"**Supervisor Strategy Plan:** Pathway=`{strat.get('recommended_pathway')}`, "
+            f"CV=`{strat.get('recommended_cv')}` — {strat.get('rationale')}"
+        )
+    if state.get("remediation_notes"):
+        st.success(f"**Auto-Remediate Agent:** {'; '.join(state['remediation_notes'])}")
+    if v_rep.get("errors"):
+        st.error(f"Errors: {'; '.join(map(str, v_rep['errors']))}")
+    if v_rep.get("warnings"):
+        st.warning(f"Warnings: {'; '.join(map(str, v_rep['warnings']))}")
+
+    col_types = profile.get("column_types") or {c: str(df[c].dtype) for c in df.columns}
+    schema_rows = []
+    for col_name, dtype_str in col_types.items():
+        miss_cnt = int(df[col_name].isna().sum()) if col_name in df.columns else 0
+        uniq_cnt = int(df[col_name].nunique(dropna=True)) if col_name in df.columns else 0
+        role = (
+            "🎯 Target"
+            if col_name == state.get("target_col")
+            else ("⏱️ Timestamp" if col_name == state.get("timestamp_col") else ("🆔 Group/ID" if col_name == state.get("group_col") else "Feature"))
+        )
+        schema_rows.append(
+            {
+                "Column": col_name,
+                "Role": role,
+                "Data Type": dtype_str,
+                "Missing Count": miss_cnt,
+                "Missing %": f"{(miss_cnt / max(len(df), 1)) * 100:.1f}%",
+                "Unique Values": uniq_cnt,
+                "Status": "✅ Clean" if miss_cnt == 0 else "⚠️ Imputed/Warn",
+            }
+        )
+    if schema_rows:
+        st.markdown("**📋 Schema & Column Quality Summary**")
+        st.dataframe(pd.DataFrame(schema_rows), width="stretch", hide_index=True)
+
+
+def render_agent_layer_2(df: pd.DataFrame, state: dict[str, Any]) -> None:
+    """Render clean Layer 2: EDA, Verification Gate & PandasAI Copilot from an Agent run."""
+    planned = state.get("planned_features") or []
+    gate = state.get("gate_result") or {}
+    eda = state.get("eda_report") or {}
+    eda_prof = eda.get("profile") or {}
+    eda_sum = eda.get("eda_summary") or {}
+    outlier_info = eda.get("outliers") or {}
+
+    e1, e2, e3, e4 = st.columns(4)
+    e1.metric("Rows Analyzed", f"{int(eda_prof.get('row_count', len(df))):,}")
+    e2.metric("Numeric Features", str(eda_sum.get("numeric_columns", 0)))
+    e3.metric("Categorical Features", str(eda_sum.get("categorical_columns", 0)))
+    e4.metric("Total IQR Outliers", f"{int(outlier_info.get('summary', 0)):,}")
+
+    col_l2_a, col_l2_b = st.columns(2)
+    with col_l2_a:
+        st.markdown("**🧬 Agent Engineered Feature Plan**")
+        if planned:
+            plan_df = pd.DataFrame(planned)[
+                [c for c in ("name", "operation", "expression", "reason") if c in pd.DataFrame(planned).columns]
+            ]
+            plan_df.columns = [c.title() for c in plan_df.columns]
+            st.dataframe(plan_df, width="stretch", hide_index=True)
+        else:
+            st.info("No engineered features planned.")
+    with col_l2_b:
+        st.markdown(f"**🚧 Feature Verification Gate (`{gate.get('status', '-')}` | Attempts: {state.get('gate_attempts', 0)})**")
+        if gate.get("checks"):
+            checks_df = pd.DataFrame(gate["checks"])
+            checks_df.columns = [c.title() for c in checks_df.columns]
+            st.dataframe(checks_df, width="stretch", hide_index=True)
+
+    col_profiles = eda_prof.get("column_profiles") or {}
+    outlier_counts = outlier_info.get("outlier_counts") or {}
+    if col_profiles:
+        stat_rows = []
+        for col_name, info in col_profiles.items():
+            stat_rows.append(
+                {
+                    "Column": col_name,
+                    "Type": info.get("dtype", "-"),
+                    "Missing": info.get("missing_count", 0),
+                    "Unique": info.get("unique_count", 0),
+                    "Min": round(info["min"], 3) if info.get("min") is not None else "-",
+                    "Mean": round(info["mean"], 3) if info.get("mean") is not None else "-",
+                    "Median": round(info["median"], 3) if info.get("median") is not None else "-",
+                    "Max": round(info["max"], 3) if info.get("max") is not None else "-",
+                    "Std": round(info["std"], 3) if info.get("std") is not None else "-",
+                    "Outliers": outlier_counts.get(col_name, 0),
+                }
+            )
+        st.markdown("**📊 Exploratory Column Statistics**")
+        st.dataframe(pd.DataFrame(stat_rows), width="stretch", hide_index=True)
+
+    top_corr = (eda.get("correlations") or {}).get("top_correlated", [])
+    top_corr_gen = (eda.get("correlations") or {}).get("top_correlated_general", [])
+    col_c1, col_c2 = st.columns(2)
+    with col_c1:
+        if top_corr:
+            labels = [str(item[0]) for item in top_corr[:10]]
+            vals = [float(item[1]) for item in top_corr[:10]]
+            st.plotly_chart(
+                _build_horizontal_bar_chart(labels, vals, "🔗 Top Correlations with Target", "Correlation", "#8B5CF6"),
+                width="stretch",
+                key="sidebar_l2_corr_chart",
+            )
+        elif top_corr_gen:
+            labels = [f"{a} × {b}" for a, b, _ in top_corr_gen[:8]]
+            vals = [float(v) for _, _, v in top_corr_gen[:8]]
+            st.plotly_chart(
+                _build_horizontal_bar_chart(labels, vals, "🔗 Top Feature-Pair Correlations", "Correlation", "#8B5CF6"),
+                width="stretch",
+                key="sidebar_l2_corr_chart_gen",
+            )
+    with col_c2:
+        if outlier_counts:
+            sorted_out = sorted(outlier_counts.items(), key=lambda x: x[1], reverse=True)[:10]
+            st.plotly_chart(
+                _build_horizontal_bar_chart(
+                    [str(k) for k, _ in sorted_out],
+                    [float(v) for _, v in sorted_out],
+                    "📌 IQR Outliers per Numeric Column",
+                    "Outlier Count",
+                    "#F59E0B",
+                ),
+                width="stretch",
+                key="sidebar_l2_outlier_chart",
+            )
+
+    st.divider()
+    render_eda_copilot_panel(
+        df=state.get("df_engineered") if state.get("df_engineered") is not None else df,
+        target_col=state.get("target_col"),
+        agent_mode=str(state.get("agent_mode", "rule_based")),
+        llm_model=state.get("llm_model"),
+        api_key=state.get("api_key"),
+        key_prefix="agent_tab_l2",
+    )
+
+
+def render_agent_layer_3(df: pd.DataFrame, state: dict[str, Any]) -> None:
+    """Render clean Layer 3: Modelling metrics, feature importance & scored CSV export."""
+    model_res = state.get("pipeline_result") or {}
+    if not model_res:
+        st.info("Modelling skipped because pipeline stopped early.")
+        return
+
+    md = state.get("modelling_decision") or {}
+    eval_metrics = model_res.get("evaluation_metrics", {})
+    ab = model_res.get("ab_comparison") or {}
+    ab_text = (
+        f" | **A/B Champion:** `{ab.get('champion')}` ({ab.get('primary_metric')}={ab.get('champion_score')})"
+        if ab.get("champion")
+        else ""
+    )
+    st.info(f"**Routing Decision:** {md.get('routing_decision', {}).get('decision', 'N/A')} | **CV:** {md.get('cv_strategy', 'N/A')}{ab_text}")
+
+    if eval_metrics:
+        m_cols = st.columns(min(4, max(1, len(eval_metrics))))
+        for idx, (mk, mv) in enumerate(list(eval_metrics.items())[:4]):
+            fmt_val = f"{mv:.4f}" if isinstance(mv, float) else str(mv)
+            m_cols[idx].metric(str(mk).upper(), fmt_val)
+
+    col_l3_a, col_l3_b = st.columns(2)
+    with col_l3_a:
+        fi = model_res.get("feature_importance", {})
+        if fi:
+            sorted_fi = sorted(fi.items(), key=lambda x: abs(float(x[1])), reverse=True)[:12]
+            st.plotly_chart(
+                _build_horizontal_bar_chart(
+                    [str(k) for k, _ in sorted_fi],
+                    [float(v) for _, v in sorted_fi],
+                    "🎯 Feature Importance (Top 12)",
+                    "Importance",
+                    "#10B981",
+                ),
+                width="stretch",
+                key="sidebar_l3_fi_chart",
+            )
+    with col_l3_b:
+        scores = model_res.get("anomaly_scores", [])
+        if scores:
+            s_fig = go.Figure()
+            s_fig.add_trace(
+                go.Scatter(
+                    y=list(scores[:250]),
+                    mode="lines",
+                    name="Anomaly Score",
+                    line=dict(color="#6366F1", width=2),
+                    fill="tozeroy",
+                    fillcolor="rgba(99,102,241,0.12)",
+                )
+            )
+            thr = float(model_res.get("threshold", state.get("threshold", 0.5)))
+            s_fig.add_hline(y=thr, line_dash="dash", line_color="#EF4444", annotation_text=f"Threshold {thr:.2f}")
+            s_fig.update_layout(
+                title=dict(text="📈 Anomaly Score Stream (First 250 Rows)", font=dict(size=14)),
+                height=300,
+                margin=dict(l=10, r=16, t=42, b=24),
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",
+                xaxis_title="Sample Index",
+                yaxis_title="Score",
+            )
+            st.plotly_chart(s_fig, width="stretch", key="sidebar_l3_score_chart")
+
+    scores_full = model_res.get("scores", model_res.get("anomaly_scores", []))
+    df_eng = state.get("df_engineered") if state.get("df_engineered") is not None else df
+    if isinstance(df_eng, pd.DataFrame) and len(scores_full) == len(df_eng):
+        thr_val = float(model_res.get("threshold", 0.5))
+        preview_df = df_eng.copy()
+        preview_df["_anomaly_score"] = scores_full
+        preview_df["_is_anomaly"] = preview_df["_anomaly_score"] > thr_val
+        flagged = preview_df[preview_df["_is_anomaly"]].sort_values("_anomaly_score", ascending=False)
+        flagged_masked, _ = mask_dataframe_pii(flagged.head(20))
+
+        h_col1, h_col2 = st.columns([2.5, 1.2])
+        with h_col1:
+            st.markdown(f"**🚨 Top Flagged Anomalous Records ({len(flagged)} total above threshold {thr_val:.2f}):**")
+        with h_col2:
+            st.download_button(
+                "📥 Download Scored Dataset (.csv)",
+                data=preview_df.to_csv(index=False).encode("utf-8"),
+                file_name="scored_anomaly_predictions.csv",
+                mime="text/csv",
+                key="btn_download_scored_csv",
+            )
+
+        if len(flagged_masked) > 0:
+            st.dataframe(flagged_masked, width="stretch", hide_index=True)
+        else:
+            st.success("No records exceeded the anomaly threshold.")
+
+
+def render_agent_layer_4(state: dict[str, Any]) -> None:
+    """Render clean Layer 4: Executive narrative & downloadable HTML report."""
+    rep_out = state.get("reporting_result") or {}
+    if not rep_out:
+        st.info("Reporting skipped.")
+        return
+
+    rep_sum = rep_out.get("summary")
+    if isinstance(rep_sum, dict):
+        st.markdown("**AI / Code-Verified Executive Summary:**")
+        st.info(f"**{rep_sum.get('headline', '')}**\n\n{rep_sum.get('narrative', '')}")
+    elif rep_sum:
+        st.markdown("**AI / Code-Verified Summary:**")
+        st.info(str(rep_sum))
+
+    html_str = rep_out.get("html", "")
+    if html_str:
+        st.download_button(
+            "💾 Download Layer 4 HTML Report",
+            data=html_str,
+            file_name="autonomous_agent_report.html",
+            mime="text/html",
+            key="sidebar_l4_download_html",
+        )
+        with st.expander("Preview Interactive HTML Report", expanded=True):
+            components.html(html_str, height=550, scrolling=True)
+
+
+def render_agent_layer_5(state: dict[str, Any]) -> None:
+    """Render clean Layer 5: Security, Checkpoints, Feature Store & Drift Advisor."""
+    l5_sum = state.get("layer5_summary") or {}
+    drift_rep = state.get("drift_report") or {}
+
+    c5_a, c5_b, c5_c = st.columns(3)
+    c5_a.metric("Dataset MD5", str(l5_sum.get("dataset_md5", "-"))[:14] + "...")
+    c5_b.metric("Masked PII Cols", str(len(l5_sum.get("masked_columns", []))))
+    c5_c.metric("Locked Checkpoints", str(len(l5_sum.get("completed_stages", []))))
+
+    st.markdown(f"**Full MD5 Fingerprint:** `{l5_sum.get('dataset_md5', '-')}`")
+    if l5_sum.get("tracking_uri"):
+        st.code(f"mlflow ui --backend-store-uri {l5_sum['tracking_uri']}", language="powershell")
+
+    col_l5_1, col_l5_2 = st.columns(2)
+    with col_l5_1:
+        stages = l5_sum.get("completed_stages") or []
+        if stages:
+            st.markdown("**💾 Crash-Safe Checkpoints**")
+            ckpt_df = pd.DataFrame([{"Stage": s, "Integrity": "🔒 Read-Only Locked"} for s in stages])
+            st.dataframe(ckpt_df, width="stretch", hide_index=True)
+    with col_l5_2:
+        masked_cols = l5_sum.get("masked_columns") or []
+        masked_prev = l5_sum.get("masked_preview_df")
+        st.markdown(f"**🛡️ PII Security Guard ({len(masked_cols)} column(s) masked)**")
+        if isinstance(masked_prev, pd.DataFrame) and not masked_prev.empty:
+            st.dataframe(masked_prev.head(6), width="stretch", hide_index=True)
+        else:
+            st.info("No PII columns detected in uploaded dataset.")
+
+    reg_feats = l5_sum.get("registered_features") or []
+    if reg_feats:
+        st.markdown("**🧬 Registered Features in Feature Store**")
+        clean_reg = []
+        for item in reg_feats:
+            nan_r = item.get("nan_rules") or {}
+            scale_r = item.get("scaling_factors") or {}
+            clean_reg.append(
+                {
+                    "Feature": item.get("name", "-"),
+                    "Version": item.get("version", "-"),
+                    "Definition": item.get("definition", "-"),
+                    "Dependencies": ", ".join(item.get("dependencies") or []),
+                    "NaN Strategy": nan_r.get("strategy", "-") if isinstance(nan_r, dict) else str(nan_r),
+                    "Scaling": scale_r.get("method", "-") if isinstance(scale_r, dict) else str(scale_r),
+                }
+            )
+        st.dataframe(pd.DataFrame(clean_reg), width="stretch", hide_index=True)
+
+    if drift_rep and drift_rep.get("feature_results"):
+        st.markdown(f"**Drift Check (70/30 Split) — Overall Drift Detected: `{drift_rep.get('overall_drift_detected')}`**")
+        drift_adv = state.get("drift_action_plan") or {}
+        if drift_adv:
+            st.info(
+                f"**Drift Advisor (`{drift_adv.get('severity')}`):** "
+                f"{drift_adv.get('recommended_action')} — {drift_adv.get('explanation')}"
+            )
+        rows = [
+            {
+                "Feature": k,
+                "Test": v.get("test"),
+                "p-value": round(v["p_value"], 6) if v.get("p_value") is not None else None,
+                "PSI": round(v["psi"], 4),
+                "Drifted": v.get("drifted"),
+            }
+            for k, v in drift_rep["feature_results"].items()
+        ]
+        col_d1, col_d2 = st.columns([1.1, 1.0])
+        with col_d1:
+            st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
+        with col_d2:
+            st.plotly_chart(
+                _build_horizontal_bar_chart(
+                    [r["Feature"] for r in rows],
+                    [float(r["PSI"]) for r in rows],
+                    "📉 Feature PSI Drift Magnitude",
+                    "PSI",
+                    "#EF4444" if drift_rep.get("overall_drift_detected") else "#14B8A6",
+                ),
+                width="stretch",
+                key="sidebar_l5_psi_chart",
+            )
+
+
 def render_agent_orchestrator_ui(df: pd.DataFrame, session: Any) -> None:
-    """Render the Part 2 Rich Visual Dashboard for the Autonomous 5-Layer Agent."""
+    """Render a calm, streamlined visual dashboard for the Autonomous 5-Layer Agent."""
     _inject_agent_ui_css()
     orchestrator = get_cached_orchestrator()
 
-    # Control Deck (bordered container for clean visual hierarchy)
+    # Compact Control Bar + Collapsible Options & Preview
     with st.container(border=True):
-        c1, c2, c3, c4 = st.columns([1.35, 1.05, 1.0, 1.15])
+        c1, c2, c3 = st.columns([1.35, 1.05, 1.35])
         with c1:
             agent_choice = st.selectbox(
                 "Agent Decision Brain",
@@ -796,18 +1158,11 @@ def render_agent_orchestrator_ui(df: pd.DataFrame, session: Any) -> None:
             if domain != "auto":
                 session["domain"] = domain
         with c3:
-            use_streaming = st.checkbox(
-                "Streaming Mode (Low Latency)",
-                value=bool(session.get("use_streaming", False)),
-                key="agent_streaming_chk",
-            )
-            session["use_streaming"] = use_streaming
-        with c4:
-            simulate_bad_feature = st.checkbox(
-                "🧪 Demo Gate Self-Repair",
-                value=False,
-                help="Injects a leaked/bad feature in Layer 2 so you can watch the Verification Gate catch it and the Agent repair it live.",
-                key="agent_sim_bad_feat",
+            st.markdown("<div style='height: 1.55rem;'></div>", unsafe_allow_html=True)
+            run_clicked = st.button(
+                "🤖 Run Autonomous 5-Layer Agent",
+                type="primary",
+                key="btn_run_autonomous_agent",
             )
 
         llm_model: str | None = None
@@ -825,46 +1180,53 @@ def render_agent_orchestrator_ui(df: pd.DataFrame, session: Any) -> None:
                     "Gemini API Key (Free at aistudio.google.com/apikey)",
                     type="password",
                     value=os.environ.get("GEMINI_API_KEY", ""),
-                    help="Get a free Gemini API key from Google AI Studio (aistudio.google.com/apikey). Leave empty if GEMINI_API_KEY env var is set.",
+                    help="Get a free Gemini API key from Google AI Studio (aistudio.google.com/apikey).",
                     key="agent_gemini_key",
                 )
-            st.caption("💡 Tip: Google AI Studio provides a **free tier API key** for `gemini-2.5-flash`. Or switch to **Deterministic Rule Agent (Instant)** for 100% offline/free autonomous execution.")
         else:
             agent_mode = "rule_based"
-            st.caption("⚡ Running **100% free & offline** — no API key required. Every layer runs real ML, validation, SHAP/feature importance, and MLOps checks automatically.")
 
-        b_col1, b_col2 = st.columns([1.4, 3.0])
-        with b_col1:
-            run_clicked = st.button("🤖 Run Autonomous 5-Layer Agent", type="primary", key="btn_run_autonomous_agent")
-        with b_col2:
-            st.caption(
-                "Triggers live LangGraph streaming across Supervisor → Validation → Auto-Clean → EDA/Feature Gate → Self-Repair → ML Routing → SHAP/HTML → Layer 5 MLOps."
-            )
+        with st.expander("⚙️ Advanced Options & Dataset Preview", expanded=False):
+            opt1, opt2 = st.columns(2)
+            with opt1:
+                use_streaming = st.checkbox(
+                    "Streaming Mode (Low Latency)",
+                    value=bool(session.get("use_streaming", False)),
+                    key="agent_streaming_chk",
+                )
+                session["use_streaming"] = use_streaming
+            with opt2:
+                simulate_bad_feature = st.checkbox(
+                    "🧪 Demo Gate Self-Repair",
+                    value=False,
+                    help="Injects a leaked/bad feature in Layer 2 to demo Verification Gate self-repair.",
+                    key="agent_sim_bad_feat",
+                )
+            preview_head, detected_pii = mask_dataframe_pii(df.head(5))
+            if detected_pii:
+                st.caption(f"🔒 Auto-masked PII in preview: {', '.join(detected_pii)}")
+            st.dataframe(preview_head, width="stretch", hide_index=True)
 
     _render_hero_header(df, domain, agent_choice)
-    with st.expander("📄 Active Dataset Preview (PII-Masked, First 5 Rows)", expanded=False):
-        preview_head, detected_pii = mask_dataframe_pii(df.head(5))
-        if detected_pii:
-            st.caption(f"🔒 Auto-masked PII column(s) in preview: {', '.join(detected_pii)}")
-        st.dataframe(preview_head, width="stretch", hide_index=True)
 
     # Live Telemetry Strip (Execution Banner + Animated Pipeline Cards)
     banner_placeholder = st.empty()
     cards_placeholder = st.empty()
 
-    st.subheader("🗺️ Live Agent Workflow Flowchart")
-    with st.container(border=True):
-        graph_placeholder = st.empty()
-
-    st.subheader("📊 Execution Latency & Live Agent Decision Trace")
-    col_left, col_right = st.columns([1.15, 1.0])
-    with col_left:
+    # Clean 2-tab workspace so main screen stays calm & uncluttered
+    tab_flow, tab_trace = st.tabs(["🗺️ Live Workflow Flowchart", "⏱️ Execution Latency & Decision Trace"])
+    with tab_flow:
         with st.container(border=True):
-            latency_placeholder = st.empty()
-    with col_right:
-        with st.container(border=True):
-            st.markdown("**📜 Live Agent Decision Timeline**")
-            feed_placeholder = st.empty()
+            graph_placeholder = st.empty()
+    with tab_trace:
+        col_left, col_right = st.columns([1.15, 1.0])
+        with col_left:
+            with st.container(border=True):
+                latency_placeholder = st.empty()
+        with col_right:
+            with st.container(border=True):
+                st.markdown("**📜 Live Agent Decision Timeline**")
+                feed_placeholder = st.empty()
 
     if run_clicked:
         initial_state = orchestrator.build_initial_state(
@@ -890,7 +1252,7 @@ def render_agent_orchestrator_ui(df: pd.DataFrame, session: Any) -> None:
         graph_placeholder.graphviz_chart(
             build_pipeline_graphviz(initial_state.get("node_statuses")),
             width="stretch",
-            height=380,
+            height=360,
         )
         latency_placeholder.plotly_chart(
             _build_latency_chart([]),
@@ -919,7 +1281,7 @@ def render_agent_orchestrator_ui(df: pd.DataFrame, session: Any) -> None:
                     int(final_state.get("gate_attempts", 0)),
                 ),
                 width="stretch",
-                height=380,
+                height=360,
             )
             latency_placeholder.plotly_chart(
                 _build_latency_chart(decisions),
@@ -952,384 +1314,23 @@ def render_agent_orchestrator_ui(df: pd.DataFrame, session: Any) -> None:
                     int(existing.get("gate_attempts", 0)),
                 ),
                 width="stretch",
-                height=380,
+                height=360,
             )
             latency_placeholder.plotly_chart(_build_latency_chart(decisions), width="stretch", key="idle_latency_existing")
             feed_placeholder.markdown(_render_decision_feed_html(decisions), unsafe_allow_html=True)
         else:
             banner_placeholder.markdown(_render_execution_banner(None, is_running=False), unsafe_allow_html=True)
             cards_placeholder.markdown(_render_pipeline_cards_html(), unsafe_allow_html=True)
-            graph_placeholder.graphviz_chart(build_pipeline_graphviz(), width="stretch", height=380)
+            graph_placeholder.graphviz_chart(build_pipeline_graphviz(), width="stretch", height=360)
             latency_placeholder.plotly_chart(_build_latency_chart([]), width="stretch", key="idle_latency_empty")
             feed_placeholder.markdown(_render_decision_feed_html([]), unsafe_allow_html=True)
 
-    # Results Explorer
+    # Compact Executive Summary only (detailed Layer 1-5 views live in the Sidebar!)
     state = session.get("agent_final_state")
     if not state:
         return
 
     st.divider()
-    st.subheader("📊 End-to-End Execution Summary")
+    st.subheader("📊 Execution Summary")
     _render_kpi_strip(state)
-
-    model_res = state.get("pipeline_result") or {}
-    l5_sum = state.get("layer5_summary") or {}
-    drift_rep = state.get("drift_report") or {}
-
-    t1, t2, t3, t4, t5 = st.tabs(
-        [
-            "🛡️ Layer 1: Validation",
-            "🔬 Layer 2: EDA & Gate",
-            "⚙️ Layer 3: Modelling",
-            "📝 Layer 4: HTML Report",
-            "📦 Layer 5: Versioning & Drift",
-        ]
-    )
-
-    with t1:
-        v_rep = state.get("validation_report") or {}
-        strat = state.get("strategy_plan") or {}
-        profile = v_rep.get("data_profile") or {}
-
-        c_v1, c_v2, c_v3, c_v4 = st.columns(4)
-        c_v1.metric("Verdict", str(state.get("validation_status", "-")))
-        c_v2.metric("Resolved Domain", str(state.get("domain", "-")))
-        c_v3.metric("Target Column", str(state.get("target_col") or "Unlabeled"))
-        c_v4.metric("Missing Ratio", f"{float(profile.get('missing_ratio', 0.0)):.2%}")
-
-        c_v5, c_v6, c_v7, c_v8 = st.columns(4)
-        c_v5.metric("Rows Validated", f"{int(profile.get('row_count', len(df))):,}")
-        c_v6.metric("Columns Checked", str(profile.get("column_count", df.shape[1])))
-        c_v7.metric("Detected Target Type", str(v_rep.get("detected_target_type", "-")).title())
-        c_v8.metric("Timestamp / Group", f"{state.get('timestamp_col') or '-'} / {state.get('group_col') or '-'}")
-
-        if strat:
-            st.info(
-                f"**Supervisor Strategy Plan:** Pathway=`{strat.get('recommended_pathway')}`, "
-                f"CV=`{strat.get('recommended_cv')}` — {strat.get('rationale')}"
-            )
-        if state.get("remediation_notes"):
-            st.success(f"**Auto-Remediate Agent:** {'; '.join(state['remediation_notes'])}")
-        if v_rep.get("errors"):
-            st.error(f"Errors: {'; '.join(map(str, v_rep['errors']))}")
-        if v_rep.get("warnings"):
-            st.warning(f"Warnings: {'; '.join(map(str, v_rep['warnings']))}")
-
-        col_types = profile.get("column_types") or {c: str(df[c].dtype) for c in df.columns}
-        schema_rows = []
-        for col_name, dtype_str in col_types.items():
-            miss_cnt = int(df[col_name].isna().sum()) if col_name in df.columns else 0
-            uniq_cnt = int(df[col_name].nunique(dropna=True)) if col_name in df.columns else 0
-            role = (
-                "🎯 Target"
-                if col_name == state.get("target_col")
-                else ("⏱️ Timestamp" if col_name == state.get("timestamp_col") else ("🆔 Group/ID" if col_name == state.get("group_col") else "Feature"))
-            )
-            schema_rows.append(
-                {
-                    "Column": col_name,
-                    "Role": role,
-                    "Data Type": dtype_str,
-                    "Missing Count": miss_cnt,
-                    "Missing %": f"{(miss_cnt / max(len(df), 1)) * 100:.1f}%",
-                    "Unique Values": uniq_cnt,
-                    "Status": "✅ Clean" if miss_cnt == 0 else "⚠️ Imputed/Warn",
-                }
-            )
-        if schema_rows:
-            st.markdown("**📋 Schema & Column Quality Summary**")
-            st.dataframe(pd.DataFrame(schema_rows), width="stretch", hide_index=True)
-
-    with t2:
-        planned = state.get("planned_features") or []
-        gate = state.get("gate_result") or {}
-        eda = state.get("eda_report") or {}
-        eda_prof = eda.get("profile") or {}
-        eda_sum = eda.get("eda_summary") or {}
-        outlier_info = eda.get("outliers") or {}
-
-        e1, e2, e3, e4 = st.columns(4)
-        e1.metric("Rows Analyzed", f"{int(eda_prof.get('row_count', len(df))):,}")
-        e2.metric("Numeric Features", str(eda_sum.get("numeric_columns", 0)))
-        e3.metric("Categorical Features", str(eda_sum.get("categorical_columns", 0)))
-        e4.metric("Total IQR Outliers", f"{int(outlier_info.get('summary', 0)):,}")
-
-        col_l2_a, col_l2_b = st.columns(2)
-        with col_l2_a:
-            st.markdown("**🧬 Agent Engineered Feature Plan**")
-            if planned:
-                plan_df = pd.DataFrame(planned)[
-                    [c for c in ("name", "operation", "expression", "reason") if c in pd.DataFrame(planned).columns]
-                ]
-                plan_df.columns = [c.title() for c in plan_df.columns]
-                st.dataframe(plan_df, width="stretch", hide_index=True)
-            else:
-                st.info("No engineered features planned.")
-        with col_l2_b:
-            st.markdown(f"**🚧 Feature Verification Gate (`{gate.get('status', '-')}` | Attempts: {state.get('gate_attempts', 0)})**")
-            if gate.get("checks"):
-                checks_df = pd.DataFrame(gate["checks"])
-                checks_df.columns = [c.title() for c in checks_df.columns]
-                st.dataframe(checks_df, width="stretch", hide_index=True)
-
-        col_profiles = eda_prof.get("column_profiles") or {}
-        outlier_counts = outlier_info.get("outlier_counts") or {}
-        if col_profiles:
-            stat_rows = []
-            for col_name, info in col_profiles.items():
-                stat_rows.append(
-                    {
-                        "Column": col_name,
-                        "Type": info.get("dtype", "-"),
-                        "Missing": info.get("missing_count", 0),
-                        "Unique": info.get("unique_count", 0),
-                        "Min": round(info["min"], 3) if info.get("min") is not None else "-",
-                        "Mean": round(info["mean"], 3) if info.get("mean") is not None else "-",
-                        "Median": round(info["median"], 3) if info.get("median") is not None else "-",
-                        "Max": round(info["max"], 3) if info.get("max") is not None else "-",
-                        "Std": round(info["std"], 3) if info.get("std") is not None else "-",
-                        "Outliers": outlier_counts.get(col_name, 0),
-                    }
-                )
-            st.markdown("**📊 Exploratory Column Statistics**")
-            st.dataframe(pd.DataFrame(stat_rows), width="stretch", hide_index=True)
-
-        top_corr = (eda.get("correlations") or {}).get("top_correlated", [])
-        top_corr_gen = (eda.get("correlations") or {}).get("top_correlated_general", [])
-        col_c1, col_c2 = st.columns(2)
-        with col_c1:
-            if top_corr:
-                labels = [str(item[0]) for item in top_corr[:10]]
-                vals = [float(item[1]) for item in top_corr[:10]]
-                st.plotly_chart(
-                    _build_horizontal_bar_chart(labels, vals, "🔗 Top Correlations with Target", "Correlation", "#8B5CF6"),
-                    width="stretch",
-                    key="tab_l2_corr_chart",
-                )
-            elif top_corr_gen:
-                labels = [f"{a} × {b}" for a, b, _ in top_corr_gen[:8]]
-                vals = [float(v) for _, _, v in top_corr_gen[:8]]
-                st.plotly_chart(
-                    _build_horizontal_bar_chart(labels, vals, "🔗 Top Feature-Pair Correlations", "Correlation", "#8B5CF6"),
-                    width="stretch",
-                    key="tab_l2_corr_chart_gen",
-                )
-        with col_c2:
-            if outlier_counts:
-                sorted_out = sorted(outlier_counts.items(), key=lambda x: x[1], reverse=True)[:10]
-                st.plotly_chart(
-                    _build_horizontal_bar_chart(
-                        [str(k) for k, _ in sorted_out],
-                        [float(v) for _, v in sorted_out],
-                        "📌 IQR Outliers per Numeric Column",
-                        "Outlier Count",
-                        "#F59E0B",
-                    ),
-                    width="stretch",
-                    key="tab_l2_outlier_chart",
-                )
-
-        st.divider()
-        render_eda_copilot_panel(
-            df=state.get("df_engineered") if state.get("df_engineered") is not None else df,
-            target_col=state.get("target_col"),
-            agent_mode=str(state.get("agent_mode", "rule_based")),
-            llm_model=state.get("llm_model"),
-            api_key=state.get("api_key"),
-            key_prefix="agent_tab_l2",
-        )
-
-    with t3:
-        if not model_res:
-            st.info("Modelling skipped because pipeline stopped early.")
-        else:
-            md = state.get("modelling_decision") or {}
-            eval_metrics = model_res.get("evaluation_metrics", {})
-            ab = model_res.get("ab_comparison") or {}
-            ab_text = (
-                f" | **A/B Champion:** `{ab.get('champion')}` ({ab.get('primary_metric')}={ab.get('champion_score')})"
-                if ab.get("champion")
-                else ""
-            )
-            st.info(f"**Routing Decision:** {md.get('routing_decision', {}).get('decision', 'N/A')} | **CV:** {md.get('cv_strategy', 'N/A')}{ab_text}")
-
-            if eval_metrics:
-                m_cols = st.columns(min(4, max(1, len(eval_metrics))))
-                for idx, (mk, mv) in enumerate(list(eval_metrics.items())[:4]):
-                    fmt_val = f"{mv:.4f}" if isinstance(mv, float) else str(mv)
-                    m_cols[idx].metric(str(mk).upper(), fmt_val)
-
-            col_l3_a, col_l3_b = st.columns(2)
-            with col_l3_a:
-                fi = model_res.get("feature_importance", {})
-                if fi:
-                    sorted_fi = sorted(fi.items(), key=lambda x: abs(float(x[1])), reverse=True)[:12]
-                    st.plotly_chart(
-                        _build_horizontal_bar_chart(
-                            [str(k) for k, _ in sorted_fi],
-                            [float(v) for _, v in sorted_fi],
-                            "🎯 Feature Importance (Top 12)",
-                            "Importance",
-                            "#10B981",
-                        ),
-                        width="stretch",
-                        key="tab_l3_fi_chart",
-                    )
-            with col_l3_b:
-                scores = model_res.get("anomaly_scores", [])
-                if scores:
-                    s_fig = go.Figure()
-                    s_fig.add_trace(
-                        go.Scatter(
-                            y=list(scores[:250]),
-                            mode="lines",
-                            name="Anomaly Score",
-                            line=dict(color="#6366F1", width=2),
-                            fill="tozeroy",
-                            fillcolor="rgba(99,102,241,0.12)",
-                        )
-                    )
-                    thr = float(model_res.get("threshold", state.get("threshold", 0.5)))
-                    s_fig.add_hline(y=thr, line_dash="dash", line_color="#EF4444", annotation_text=f"Threshold {thr:.2f}")
-                    s_fig.update_layout(
-                        title=dict(text="📈 Anomaly Score Stream (First 250 Rows)", font=dict(size=14)),
-                        height=300,
-                        margin=dict(l=10, r=16, t=42, b=24),
-                        paper_bgcolor="rgba(0,0,0,0)",
-                        plot_bgcolor="rgba(0,0,0,0)",
-                        xaxis_title="Sample Index",
-                        yaxis_title="Score",
-                    )
-                    st.plotly_chart(s_fig, width="stretch", key="tab_l3_score_chart")
-
-            # Flagged Anomaly Rows Preview + Scored CSV Export
-            scores_full = model_res.get("scores", model_res.get("anomaly_scores", []))
-            df_eng = state.get("df_engineered")
-            if isinstance(df_eng, pd.DataFrame) and len(scores_full) == len(df_eng):
-                thr_val = float(model_res.get("threshold", 0.5))
-                preview_df = df_eng.copy()
-                preview_df["_anomaly_score"] = scores_full
-                preview_df["_is_anomaly"] = preview_df["_anomaly_score"] > thr_val
-                flagged = preview_df[preview_df["_is_anomaly"]].sort_values("_anomaly_score", ascending=False)
-                flagged_masked, _ = mask_dataframe_pii(flagged.head(20))
-
-                h_col1, h_col2 = st.columns([2.5, 1.2])
-                with h_col1:
-                    st.markdown(f"**🚨 Top Flagged Anomalous Records ({len(flagged)} total above threshold {thr_val:.2f}):**")
-                with h_col2:
-                    st.download_button(
-                        "📥 Download Scored Dataset (.csv)",
-                        data=preview_df.to_csv(index=False).encode("utf-8"),
-                        file_name="scored_anomaly_predictions.csv",
-                        mime="text/csv",
-                        key="btn_download_scored_csv",
-                    )
-
-                if len(flagged_masked) > 0:
-                    st.dataframe(flagged_masked, width="stretch", hide_index=True)
-                else:
-                    st.success("No records exceeded the anomaly threshold.")
-
-    with t4:
-        rep_out = state.get("reporting_result") or {}
-        if not rep_out:
-            st.info("Reporting skipped.")
-        else:
-            rep_sum = rep_out.get("summary")
-            if isinstance(rep_sum, dict):
-                st.markdown("**AI / Code-Verified Executive Summary:**")
-                st.info(f"**{rep_sum.get('headline', '')}**\n\n{rep_sum.get('narrative', '')}")
-            elif rep_sum:
-                st.markdown("**AI / Code-Verified Summary:**")
-                st.info(str(rep_sum))
-            html_str = rep_out.get("html", "")
-            if html_str:
-                st.download_button(
-                    "💾 Download Layer 4 HTML Report",
-                    data=html_str,
-                    file_name="autonomous_agent_report.html",
-                    mime="text/html",
-                )
-                with st.expander("Preview Interactive HTML Report", expanded=True):
-                    components.html(html_str, height=550, scrolling=True)
-
-    with t5:
-        c5_a, c5_b, c5_c = st.columns(3)
-        c5_a.metric("Dataset MD5", str(l5_sum.get("dataset_md5", "-"))[:14] + "...")
-        c5_b.metric("Masked PII Cols", str(len(l5_sum.get("masked_columns", []))))
-        c5_c.metric("Locked Checkpoints", str(len(l5_sum.get("completed_stages", []))))
-
-        st.markdown(f"**Full MD5 Fingerprint:** `{l5_sum.get('dataset_md5', '-')}`")
-        if l5_sum.get("tracking_uri"):
-            st.code(f"mlflow ui --backend-store-uri {l5_sum['tracking_uri']}", language="powershell")
-
-        col_l5_1, col_l5_2 = st.columns(2)
-        with col_l5_1:
-            stages = l5_sum.get("completed_stages") or []
-            if stages:
-                st.markdown("**💾 Crash-Safe Checkpoints**")
-                ckpt_df = pd.DataFrame(
-                    [{"Stage": s, "Integrity": "🔒 Read-Only Locked"} for s in stages]
-                )
-                st.dataframe(ckpt_df, width="stretch", hide_index=True)
-        with col_l5_2:
-            masked_cols = l5_sum.get("masked_columns") or []
-            masked_prev = l5_sum.get("masked_preview_df")
-            st.markdown(f"**🛡️ PII Security Guard ({len(masked_cols)} column(s) masked)**")
-            if isinstance(masked_prev, pd.DataFrame) and not masked_prev.empty:
-                st.dataframe(masked_prev.head(6), width="stretch", hide_index=True)
-            else:
-                st.info("No PII columns detected in uploaded dataset.")
-
-        reg_feats = l5_sum.get("registered_features") or []
-        if reg_feats:
-            st.markdown("**🧬 Registered Features in Feature Store**")
-            clean_reg = []
-            for item in reg_feats:
-                nan_r = item.get("nan_rules") or {}
-                scale_r = item.get("scaling_factors") or {}
-                clean_reg.append(
-                    {
-                        "Feature": item.get("name", "-"),
-                        "Version": item.get("version", "-"),
-                        "Definition": item.get("definition", "-"),
-                        "Dependencies": ", ".join(item.get("dependencies") or []),
-                        "NaN Strategy": nan_r.get("strategy", "-") if isinstance(nan_r, dict) else str(nan_r),
-                        "Scaling": scale_r.get("method", "-") if isinstance(scale_r, dict) else str(scale_r),
-                    }
-                )
-            st.dataframe(pd.DataFrame(clean_reg), width="stretch", hide_index=True)
-
-        if drift_rep and drift_rep.get("feature_results"):
-            st.markdown(f"**Drift Check (70/30 Split) — Overall Drift Detected: `{drift_rep.get('overall_drift_detected')}`**")
-            drift_adv = state.get("drift_action_plan") or {}
-            if drift_adv:
-                st.info(
-                    f"**Drift Advisor (`{drift_adv.get('severity')}`):** "
-                    f"{drift_adv.get('recommended_action')} — {drift_adv.get('explanation')}"
-                )
-            rows = [
-                {
-                    "Feature": k,
-                    "Test": v.get("test"),
-                    "p-value": round(v["p_value"], 6) if v.get("p_value") is not None else None,
-                    "PSI": round(v["psi"], 4),
-                    "Drifted": v.get("drifted"),
-                }
-                for k, v in drift_rep["feature_results"].items()
-            ]
-            col_d1, col_d2 = st.columns([1.1, 1.0])
-            with col_d1:
-                st.dataframe(pd.DataFrame(rows), width="stretch")
-            with col_d2:
-                st.plotly_chart(
-                    _build_horizontal_bar_chart(
-                        [r["Feature"] for r in rows],
-                        [float(r["PSI"]) for r in rows],
-                        "📉 Feature PSI Drift Magnitude",
-                        "PSI",
-                        "#EF4444" if drift_rep.get("overall_drift_detected") else "#14B8A6",
-                    ),
-                    width="stretch",
-                    key="tab_l5_psi_chart",
-                )
+    st.info("👉 Select **Layer 1 → Layer 5** in the **left sidebar** to inspect detailed results, PandasAI EDA Copilot, anomaly exports, HTML report, and drift charts.")

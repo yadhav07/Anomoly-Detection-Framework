@@ -60,14 +60,26 @@ def profile_data(
         }
         
         # Add numeric statistics if applicable
-        if pd.api.types.is_numeric_dtype(col_data.dtype):
-            profile.update({
-                "mean": float(col_data.mean()) if not np.isnan(col_data.mean()) else None,
-                "std": float(col_data.std()) if not np.isnan(col_data.std()) else None,
-                "min": float(col_data.min()) if not np.isnan(col_data.min()) else None,
-                "max": float(col_data.max()) if not np.isnan(col_data.max()) else None,
-                "median": float(col_data.median()) if not np.isnan(col_data.median()) else None,
-            })
+        if pd.api.types.is_numeric_dtype(col_data.dtype) and not pd.api.types.is_bool_dtype(col_data.dtype):
+            valid_num = pd.to_numeric(col_data, errors="coerce").replace([np.inf, -np.inf], np.nan).dropna()
+            if not valid_num.empty:
+                mean_v = float(valid_num.mean())
+                std_v = float(valid_num.std()) if len(valid_num) > 1 else 0.0
+                profile.update({
+                    "mean": mean_v if np.isfinite(mean_v) else None,
+                    "std": std_v if np.isfinite(std_v) else None,
+                    "min": float(valid_num.min()),
+                    "max": float(valid_num.max()),
+                    "median": float(valid_num.median()),
+                })
+            else:
+                profile.update({
+                    "mean": None,
+                    "std": None,
+                    "min": None,
+                    "max": None,
+                    "median": None,
+                })
         
         column_profiles[col] = profile
     
@@ -124,9 +136,10 @@ def compute_correlations(
         - matrix: 2D correlation matrix
         - top_correlated: list of (feature, correlation) tuples with target
     """
-    # Select numeric columns
-    numeric_df = df.select_dtypes(include=[np.number])
-    
+    # Select numeric columns with non-zero variance (avoid NaN divide warnings on constant/empty cols)
+    numeric_df = df.select_dtypes(include=[np.number]).replace([np.inf, -np.inf], np.nan)
+    numeric_df = numeric_df.loc[:, numeric_df.nunique(dropna=True) > 1]
+
     if numeric_df.shape[1] < 2:
         return {
             "matrix": None,

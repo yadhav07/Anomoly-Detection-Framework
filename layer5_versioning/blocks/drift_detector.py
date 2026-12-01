@@ -199,9 +199,19 @@ class DriftDetector:
         statistic: float | None = None
 
         if ref_vals is not None and len(ref_vals) > 0 and len(cur_vals) > 0:
-            ks_res = stats.ks_2samp(ref_vals, cur_vals)
-            statistic = float(ks_res.statistic)
-            p_value = float(ks_res.pvalue)
+            ref_fin = ref_vals[np.isfinite(ref_vals)]
+            cur_fin = cur_vals[np.isfinite(cur_vals)]
+            if len(ref_fin) == 0 or len(cur_fin) == 0:
+                statistic, p_value = 0.0, 1.0
+            elif np.ptp(ref_fin) == 0.0 and np.ptp(cur_fin) == 0.0:
+                if ref_fin[0] == cur_fin[0]:
+                    statistic, p_value = 0.0, 1.0
+                else:
+                    statistic, p_value = 1.0, 0.0
+            else:
+                ks_res = stats.ks_2samp(ref_fin, cur_fin)
+                statistic = float(ks_res.statistic)
+                p_value = float(ks_res.pvalue)
 
         psi_val = 0.0
         if profile and "bin_edges" in profile and "bin_probs" in profile and len(cur_vals) > 0:
