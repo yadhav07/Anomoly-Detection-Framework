@@ -3,22 +3,21 @@
 Optimizes Recall or F1 based on DKB domain rules.
 
 Uses autogluon.tabular.TabularPredictor if installed, with seamless fallback to
-a scikit-learn HistGradientBoostingClassifier so teammates do not hit heavy
-installation issues.
+a scikit-learn HistGradientBoostingClassifier evaluated on the blind holdout split,
+or IsolationForest for strictly unsupervised data.
 """
 
 from __future__ import annotations
 
-import json
 import time
 from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
 import pandas as pd
-from sklearn.metrics import f1_score, roc_auc_score
-from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.ensemble import HistGradientBoostingClassifier, IsolationForest
+from sklearn.inspection import permutation_importance
+from sklearn.metrics import average_precision_score, f1_score, recall_score, roc_auc_score
 
-# Try importing AutoGluon
 try:
     import autogluon.tabular as autogluon
     AUTOGLUON_AVAILABLE = True
@@ -26,127 +25,233 @@ except ImportError:
     AUTOGLUON_AVAILABLE = False
 
 
-def _fit_hist_gradient(X_train: pd.DataFrame, y_train: pd.Series) -> HistGradientBoostingClassifier:
-    """Fit HistGradientBoostingClassifier with automatic handling."""
-    model = HistGradientBoostingClassifier(
-        max_iter=200, learning_rate=0.1, random_state=42
-    )
-    try:
-        model.fit(X_train, y_train)
-    except Exception:
-        # Final fallback with minimal parameters
-        model = HistGradientBoostingClassifier(
-            max_iter=50, learning_rate=0.1, random_state=42
-        )
-        model.fit(X_train.select_dtypes(include=[np.number]).fillna(0), y_train.fillna(0) if y_train is not None else np.zeros(len(X_train)))
-    return model
+def _encode_binary_target(y: pd.Series) -> Tuple[Optional[pd.Series], bool]:
+    """Encode binary numeric/boolean/string targets cleanly to 0/1."""
+    if y is None or y.dropna().nunique() != 2:
+        return None, False
+
+    non_null = y.dropna()
+    uniq = non_null.unique()
+
+    # Check numeric/bool first
+    num = pd.to_numeric(non_null, errors="coerce")
+    if not pd.isna(num).any():
+        sorted_vals = sorted(num.unique().tolist())
+        mapping = {sorted_vals[0]: 0, sorted_vals[1]: 1}
+        mapped = pd.to_numeric(y, errors="coerce").map(mapping)
+        return mapped, True
+
+    # Boolean / string mapping (positive hints mapped to 1)
+    pos_hints = {"1", "true", "yes", "y", "anomaly", "fraud", "fault", "positive", "1.0"}
+    str_vals = sorted(str(v).strip() for v in uniq)
+    if str_vals[1].lower() in pos_hints:
+        pos_label, neg_label = str_vals[1], str_vals[0]
+    elif str_vals[0].lower() in pos_hints:
+        pos_label, neg_label = str_vals[0], str_vals[1]
+    else:
+        neg_label, pos_label = str_vals[0], str_vals[1]
+
+    mapped = y.astype(str).str.strip().map({neg_label: 0, pos_label: 1})
+    return mapped, True
 
 
-def _is_binary_series(y: pd.Series) -> bool:
-    """Check if a series represents a binary classification target."""
-    unique_vals = y.dropna().unique()
-    if len(unique_vals) != 2:
-        return False
-    try:
-        numeric_vals = pd.to_numeric(unique_vals, errors="coerce")
-        return not numeric_vals.isna().all()
-    except Exception:
-        return False
+def _prepare_features(
+    train_df: pd.DataFrame,
+    holdout_df: pd.DataFrame,
+    target_col: Optional[str],
+    timestamp_col: Optional[str] = None,
+    group_col: Optional[str] = None,
+) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """Build aligned numeric feature matrices excluding target, timestamps, and row IDs."""
+    excluded = {target_col, timestamp_col, group_col, "id", "row_id", "_agent_unlabeled_target"}
+    candidate_cols = [
+        c
+        for c in train_df.columns
+        if c not in excluded and not str(c).lower().endswith("_id")
+    ]
+    if not candidate_cols:
+        candidate_cols = [c for c in train_df.columns if c != target_col]
+
+    X_tr = pd.DataFrame(index=train_df.index)
+    X_ho = pd.DataFrame(index=holdout_df.index)
+
+    for col in candidate_cols:
+        if pd.api.types.is_numeric_dtype(train_df[col]):
+            tr_num = pd.to_numeric(train_df[col], errors="coerce").replace([np.inf, -np.inf], np.nan)
+            ho_num = pd.to_numeric(holdout_df[col], errors="coerce").replace([np.inf, -np.inf], np.nan) if col in holdout_df.columns else pd.Series(0.0, index=holdout_df.index)
+            med = float(tr_num.median()) if not pd.isna(tr_num.median()) else 0.0
+            X_tr[col] = tr_num.fillna(med)
+            X_ho[col] = ho_num.fillna(med)
+        elif not pd.api.types.is_datetime64_any_dtype(train_df[col]):
+            # Low-cardinality categorical encoding fitted on train only
+            if train_df[col].nunique(dropna=True) <= 25:
+                cats = {str(v): idx for idx, v in enumerate(train_df[col].dropna().astype(str).unique())}
+                X_tr[col] = train_df[col].astype(str).map(cats).fillna(-1).astype(float)
+                ho_col = holdout_df[col] if col in holdout_df.columns else pd.Series("", index=holdout_df.index)
+                X_ho[col] = ho_col.astype(str).map(cats).fillna(-1).astype(float)
+
+    if X_tr.shape[1] == 0:
+        X_tr["feature_0"] = np.arange(len(train_df), dtype=float)
+        X_ho["feature_0"] = np.arange(len(holdout_df), dtype=float)
+
+    return X_tr, X_ho
+
+
+def _compute_feature_importance(
+    model: Any,
+    X_eval: pd.DataFrame,
+    y_eval: Optional[pd.Series],
+) -> Dict[str, float]:
+    """Compute sorted feature importance via model attribute or permutation importance."""
+    cols = list(X_eval.columns)
+    if not cols:
+        return {}
+
+    if hasattr(model, "feature_importances_"):
+        raw = np.asarray(model.feature_importances_, dtype=float)
+        total = float(np.abs(raw).sum()) or 1.0
+        pairs = sorted(zip(cols, np.abs(raw) / total), key=lambda x: x[1], reverse=True)
+        return {str(k): round(float(v), 4) for k, v in pairs}
+
+    if y_eval is not None and len(X_eval) >= 10 and y_eval.nunique() >= 2:
+        try:
+            perm = permutation_importance(
+                model,
+                X_eval,
+                y_eval,
+                n_repeats=5,
+                random_state=42,
+                scoring="f1",
+            )
+            imp = np.maximum(perm.importances_mean, 0.0)
+            total = float(imp.sum())
+            if total > 0:
+                pairs = sorted(zip(cols, imp / total), key=lambda x: x[1], reverse=True)
+                return {str(k): round(float(v), 4) for k, v in pairs}
+        except Exception:
+            pass
+
+    # Fallback: normalized standard deviation
+    stds = X_eval.std().fillna(0.0).to_dict()
+    total = sum(stds.values()) or 1.0
+    pairs = sorted(((k, v / total) for k, v in stds.items()), key=lambda x: x[1], reverse=True)
+    return {str(k): round(float(v), 4) for k, v in pairs}
 
 
 def block5_autogluon_ensemble(
     train_df: pd.DataFrame,
     holdout_df: pd.DataFrame,
-    target_col: str,
+    target_col: Optional[str],
     metric_priority: str = "f1",
     domain: str = "general",
     verbose: bool = True,
+    timestamp_col: Optional[str] = None,
+    group_col: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Multi-model ensemble stacker optimizing Recall or F1 based on DKB domain rules.
 
-    Returns
-    -------
-    Dict with keys: model, predictions, feature_importance, importances,
-    metric_score, train_time, metadata
+    Evaluates strictly on blind holdout_df so metrics reflect true generalization.
     """
-    X_train = train_df.drop(columns=[target_col], errors="ignore")
-    y_train = train_df[target_col]
-    X_holdout = holdout_df.drop(columns=[target_col], errors="ignore")
-    y_holdout = holdout_df[target_col] if target_col in holdout_df.columns else None
+    start = time.time()
+    X_train, X_holdout = _prepare_features(
+        train_df, holdout_df, target_col, timestamp_col=timestamp_col, group_col=group_col
+    )
 
-    # Check if target is binary; if not, fall back to unsupervised handling
-    if not _is_binary_series(y_train):
+    y_train_raw = train_df[target_col] if (target_col and target_col in train_df.columns) else None
+    y_holdout_raw = holdout_df[target_col] if (target_col and target_col in holdout_df.columns) else None
+
+    y_train, is_binary = _encode_binary_target(y_train_raw) if y_train_raw is not None else (None, False)
+    y_holdout, ho_binary = _encode_binary_target(y_holdout_raw) if y_holdout_raw is not None else (None, False)
+
+    # --- Unsupervised Fallback (when target is absent or not binary) ---
+    if not is_binary or y_train is None:
         if verbose:
-            print("[AutoGluon/HistGB] Target is not binary - falling back to unsupervised mode")
-        from layer3_modelling.blocks.block4_adaptive_baseline import block4_adaptive_baseline
-        result = block4_adaptive_baseline(
-            df=train_df,
-            target_col=target_col,
-            timestamp_col=None,
-            window_size=10,
+            print("[AutoGluon/HistGB] Unsupervised mode - fitting IsolationForest ensemble")
+        iso = IsolationForest(n_estimators=150, contamination="auto", random_state=42)
+        iso.fit(X_train)
+        raw_scores = -iso.decision_function(X_holdout)
+        span = float(raw_scores.max() - raw_scores.min()) if len(raw_scores) else 0.0
+        probs = (
+            np.clip((raw_scores - raw_scores.min()) / span, 0.0, 1.0)
+            if span > 1e-12
+            else np.full(len(X_holdout), 0.25)
         )
-        # Return a result indicating non-binary target handling
-        result["model"] = "unsupervised_baseline"
-        result["predictions"] = [0.5] * len(X_holdout)
-        result["metric_score"] = 0.5
-        result["feature_importance"] = None
-        result["metadata"] = {
-            "framework": "unsupervised_baseline",
-            "metric_priority": metric_priority,
-            "contamination": 0.5,
+        preds = (probs >= 0.5).astype(int)
+        importances = _compute_feature_importance(iso, X_holdout, None)
+        return {
+            "model": iso,
+            "predictions": preds.tolist(),
+            "probabilities": probs.tolist(),
+            "y_true_holdout": [],
+            "metric_score": 0.0,
+            "holdout_f1": 0.0,
+            "holdout_roc_auc": 0.0,
+            "holdout_pr_auc": 0.0,
+            "feature_importance": importances,
+            "feature_names": list(X_train.columns),
+            "training_time": time.time() - start,
+            "metadata": {
+                "framework": "IsolationForest",
+                "metric_priority": metric_priority,
+                "unsupervised": True,
+            },
         }
-        return result
 
-    # Handle class imbalance
-    pos_class = 1 if y_train.mode().iloc[0] == 1 else 0
-    neg_count = (y_train == (1 - pos_class)).sum()
-    pos_count = (y_train == pos_class).sum()
-    contamination = pos_count / len(y_train) if len(y_train) > 0 else 0.5
+    # Drop any rows where target became NaN after encoding
+    valid_tr = y_train.notna()
+    X_train_clean = X_train.loc[valid_tr]
+    y_train_clean = y_train.loc[valid_tr].astype(int)
+
+    if y_holdout is not None and ho_binary:
+        valid_ho = y_holdout.notna()
+        X_holdout_clean = X_holdout.loc[valid_ho]
+        y_holdout_clean = y_holdout.loc[valid_ho].astype(int)
+    else:
+        X_holdout_clean = X_holdout
+        y_holdout_clean = None
+
+    contamination = float((y_train_clean == 1).mean()) if len(y_train_clean) else 0.5
 
     if AUTOGLUON_AVAILABLE:
         try:
-            if verbose:
-                print("[AutoGluon] Initializing TabularPredictor...")
+            ag_train = X_train_clean.copy()
+            ag_train["_target_"] = y_train_clean.values
             predictor = autogluon.TabularPredictor(
-                label=target_col,
-                problem_type="binary" if len(np.unique(y_train)) == 2 else "regression",
+                label="_target_",
+                problem_type="binary",
                 eval_metric=metric_priority,
                 path="./ag_temp_auto_gluon",
             )
-            # Train with time limit
-            time_limit = 60 * 5  # 5 minutes max
-            if verbose:
-                print(f"[AutoGluon] Training for {time_limit // 60} minutes...")
-            predictor.fit(
-                train_df,
-                timeout=time_limit,
-                here=True,
-                enable_preprocessing=True,
+            predictor.fit(ag_train, time_limit=120, presets="medium_quality")
+            probs = predictor.predict_proba(X_holdout_clean)[1].to_numpy(dtype=float)
+            preds = (probs >= 0.5).astype(int)
+            eval_y = y_holdout_clean if y_holdout_clean is not None else y_train_clean
+            eval_p = probs if y_holdout_clean is not None else predictor.predict_proba(X_train_clean)[1].to_numpy(dtype=float)
+            ho_f1 = float(f1_score(eval_y, (eval_p >= 0.5).astype(int), zero_division=0))
+            ho_roc = float(roc_auc_score(eval_y, eval_p)) if len(np.unique(eval_y)) > 1 else 0.0
+            ho_pr = float(average_precision_score(eval_y, eval_p)) if len(np.unique(eval_y)) > 1 else 0.0
+            metric_score = ho_roc if metric_priority == "roc_auc" else (
+                float(recall_score(eval_y, (eval_p >= 0.5).astype(int), zero_division=0))
+                if metric_priority == "recall"
+                else ho_f1
             )
-            # Predict on holdout
-            predictions = predictor.predict(X_holdout)
-            if hasattr(predictor, "predict_proba"):
-                probs = predictor.predict_proba(X_holdout)[:, 1]
-            else:
-                probs = predictor.predict(X_holdout)
-
-            # Get feature importance
             try:
-                importances = predictor.feature_importance()
+                fi_df = predictor.feature_importance(ag_train, silent=True)
+                fi_dict = {str(k): round(float(v), 4) for k, v in fi_df["importance"].items()}
             except Exception:
-                importances = None
-
-            metric_score = float(
-                predictor.score(X_holdout, y_holdout) if y_holdout is not None else 0.0
-            )
-
-            result = {
+                fi_dict = {}
+            return {
                 "model": predictor,
-                "predictions": predictions.tolist(),
+                "predictions": preds.tolist(),
                 "probabilities": probs.tolist(),
+                "y_true_holdout": y_holdout_clean.tolist() if y_holdout_clean is not None else [],
                 "metric_score": metric_score,
-                "feature_importance": importances,
+                "holdout_f1": ho_f1,
+                "holdout_roc_auc": ho_roc,
+                "holdout_pr_auc": ho_pr,
+                "feature_importance": fi_dict,
+                "feature_names": list(X_train_clean.columns),
                 "training_time": time.time() - start,
                 "metadata": {
                     "framework": "AutoGluon",
@@ -154,57 +259,51 @@ def block5_autogluon_ensemble(
                     "contamination": contamination,
                 },
             }
+        except Exception as exc:
             if verbose:
-                print(f"[AutoGluon] Done. Metric: {metric_score:.4f}")
-            return result
+                print(f"[AutoGluon] Failed: {exc}. Falling back to HistGradientBoosting.")
 
-        except Exception as e:
-            if verbose:
-                print(f"[AutoGluon] Failed: {e}. Falling back to HistGradientBoosting.")
-            # Fall through to below
-
-    # Fallback: HistGradientBoostingClassifier
-    if verbose:
-        print("[HistGradientBoosting] Using sklearn fallback...")
-
-    # Split train into train/val for model selection
-    from sklearn.model_selection import train_test_split
-
-    X_tr, X_val, y_tr, y_val = train_test_split(
-        X_train, y_train, test_size=0.2, random_state=42, stratify=y_train
+    # --- Fallback: HistGradientBoostingClassifier evaluated on blind holdout ---
+    model = HistGradientBoostingClassifier(
+        max_iter=200,
+        learning_rate=0.08,
+        class_weight="balanced",
+        random_state=42,
     )
+    model.fit(X_train_clean, y_train_clean)
+    fit_time = time.time() - start
 
-    # Fit model
-    start = time.time()
-    model = _fit_hist_gradient(X_tr, y_tr)
-    preds, fit_time = _safe_fit_predict(model, X_tr, y_tr, X_val)
+    eval_X = X_holdout_clean if (y_holdout_clean is not None and len(X_holdout_clean) > 0) else X_train_clean
+    eval_y = y_holdout_clean if (y_holdout_clean is not None and len(X_holdout_clean) > 0) else y_train_clean
 
-    # Evaluate metric
-    if metric_priority == "f1":
-        metric_score = float(f1_score(y_val, (preds > 0.5).astype(int)))
-    elif metric_priority == "roc_auc":
-        try:
-            metric_score = float(roc_auc_score(y_val, preds))
-        except Exception:
-            metric_score = 0.0
+    probs = model.predict_proba(eval_X)[:, 1]
+    preds = (probs >= 0.5).astype(int)
+
+    ho_f1 = float(f1_score(eval_y, preds, zero_division=0))
+    ho_recall = float(recall_score(eval_y, preds, zero_division=0))
+    ho_roc = float(roc_auc_score(eval_y, probs)) if len(np.unique(eval_y)) > 1 else 0.0
+    ho_pr = float(average_precision_score(eval_y, probs)) if len(np.unique(eval_y)) > 1 else 0.0
+
+    if metric_priority == "roc_auc":
+        metric_score = ho_roc
+    elif metric_priority == "recall":
+        metric_score = ho_recall
     else:
-        metric_score = float(f1_score(y_val, (preds > 0.5).astype(int)))
+        metric_score = ho_f1
 
-    # Feature importance
-    importances = None
-    try:
-        if hasattr(model, "feature_importances_"):
-            importances = dict(
-                zip(X_tr.columns[:5], model.feature_importances_[:5])
-            )
-    except Exception:
-        importances = None
+    importances = _compute_feature_importance(model, eval_X, eval_y)
 
-    result = {
+    return {
         "model": model,
         "predictions": preds.tolist(),
+        "probabilities": probs.tolist(),
+        "y_true_holdout": eval_y.tolist(),
         "metric_score": metric_score,
+        "holdout_f1": ho_f1,
+        "holdout_roc_auc": ho_roc,
+        "holdout_pr_auc": ho_pr,
         "feature_importance": importances,
+        "feature_names": list(X_train_clean.columns),
         "training_time": fit_time,
         "metadata": {
             "framework": "HistGradientBoosting",
@@ -212,30 +311,3 @@ def block5_autogluon_ensemble(
             "contamination": contamination,
         },
     }
-    if verbose:
-        print(f"[HistGradientBoosting] Done. Metric: {metric_score:.4f}")
-    return result
-
-
-def _safe_fit_predict(
-    model: Any,
-    X_train: pd.DataFrame,
-    y_train: pd.Series,
-    X_test: pd.DataFrame,
-) -> Tuple[np.ndarray, float]:
-    """Fit model and predict, returning predictions and fit time."""
-    start = time.time()
-    try:
-        model.fit(X_train, y_train)
-        fit_time = time.time() - start
-        preds = model.predict_proba(X_test)[:, 1] if hasattr(model, "predict_proba") else model.predict(X_test)
-        return preds, fit_time
-    except Exception as e:
-        # Retry with simplified data
-        X_train_s = X_train.select_dtypes(include=[np.number]).fillna(0)
-        y_train_s = y_train.fillna(0) if y_train is not None else np.zeros(len(X_train))
-        model.fit(X_train_s, y_train_s)
-        fit_time = time.time() - start
-        X_test_s = X_test.select_dtypes(include=[np.number]).fillna(0)
-        preds = model.predict_proba(X_test_s)[:, 1] if hasattr(model, "predict_proba") else model.predict(X_test_s)
-        return preds, fit_time

@@ -25,6 +25,7 @@ from __future__ import annotations
 import os
 
 from .blocks.eda_agent import profile_data, compute_correlations, detect_outliers, run_eda_analysis
+from .blocks.pandas_ai_eda import PANDASAI_AVAILABLE, SmartEDACopilot, ask_eda_copilot
 
 
 def get_eda_module_info() -> dict:

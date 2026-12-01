@@ -87,22 +87,39 @@ def validate_data_schema(
         except Exception:
             detected_target_type = "unknown"
     else:
-        # Auto-detect: if column has 2 unique numeric values, likely binary target
-        for col in df.columns:
-            unique_vals = df[col].dropna().unique()
-            if len(unique_vals) == 2:
-                try:
-                    numeric_vals = pd.to_numeric(unique_vals, errors="coerce")
-                    if not pd.isna(numeric_vals).all():
+        # Auto-detect only explicit target-like names or non-ID binary columns
+        preferred_names = ("target", "anomaly", "is_anomaly", "label", "fraud", "fault", "is_fraud")
+        for pref in preferred_names:
+            for col in df.columns:
+                if str(col).lower() == pref:
+                    unique_vals = df[col].dropna().unique()
+                    if len(unique_vals) == 2:
                         detected_target_type = "binary"
-                        target_col = col
-                        break
-                except Exception:
-                    pass
-            if len(unique_vals) > 2 and detected_target_type == "unknown":
-                detected_target_type = "multi-class"
-                target_col = col
+                    elif len(unique_vals) > 2:
+                        detected_target_type = "multi-class"
+                    target_col = col
+                    break
+            if target_col:
                 break
+
+        if not target_col:
+            for col in df.columns:
+                col_lower = str(col).lower()
+                if col_lower in ("id", "row_id") or col_lower.endswith("_id"):
+                    continue
+                unique_vals = df[col].dropna().unique()
+                if len(unique_vals) == 2:
+                    try:
+                        numeric_vals = pd.to_numeric(unique_vals, errors="coerce")
+                        if not pd.isna(numeric_vals).all():
+                            detected_target_type = "binary"
+                            target_col = col
+                            break
+                    except Exception:
+                        pass
+
+        if detected_target_type == "unknown":
+            detected_target_type = "unsupervised"
     
     # Detect timestamp column
     detected_timestamp = None
