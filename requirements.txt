@@ -4,3 +4,16 @@ numpy
 scikit-learn
 pyyaml
 pyarrow
+langchain_core
+langchain_google_genai
+langchain_ollama
+langgraph
+evidently
+mlflow
+python-json-logger
+polars
+plotly
+pydantic
+joblib
+scipy
+statsmodels
