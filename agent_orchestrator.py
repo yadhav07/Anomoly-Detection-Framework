@@ -718,8 +718,12 @@ class PipelineState(TypedDict, total=False):
     mlflow_run_id: str | None
     dataset_name: str
     target_col: str | None
+    target_cols: list[str] | None
+    unsupervised_mode: bool
     timestamp_col: str | None
     group_col: str | None
+    approved_cleaning_ids: list[str] | None
+    rejected_cleaning_ids: list[str] | None
     domain: str
     requested_domain: str
     dkb_policy: dict[str, Any]
@@ -967,9 +971,15 @@ class AgentOrchestrator:
         t0 = time.perf_counter()
         df_raw = state["df_raw"].copy()
         run_id = state["run_id"]
+        explicit_tcols = state.get("target_cols")
+        req_target = (
+            "__UNSUPERVISED__"
+            if state.get("unsupervised_mode")
+            else (explicit_tcols[0] if explicit_tcols else state.get("target_col"))
+        )
         target_col, ts_col, grp_col = _detect_roles(
             df_raw,
-            state.get("target_col"),
+            req_target,
             state.get("timestamp_col"),
             state.get("group_col"),
         )
@@ -1069,14 +1079,24 @@ class AgentOrchestrator:
                     target_col=state.get("target_col"),
                     timestamp_col=state.get("timestamp_col"),
                     group_col=state.get("group_col"),
+                    target_cols=state.get("target_cols"),
+                    unsupervised=bool(state.get("unsupervised_mode", False)),
+                    agent_mode=state.get("agent_mode", "rule_based"),  # type: ignore[arg-type]
+                    llm_model=state.get("llm_model"),
+                    api_key=state.get("api_key"),
+                    approved_cleaning_ids=state.get("approved_cleaning_ids"),
+                    rejected_cleaning_ids=state.get("rejected_cleaning_ids"),
+                    dataset_name=state.get("dataset_name", "uploaded_dataset"),
                 )
 
+        df_working = report.get("df_cleaned") if isinstance(report.get("df_cleaned"), pd.DataFrame) else df
         is_valid = bool(report.get("is_valid", False))
         warnings = list(report.get("warnings", []))
         errors = list(report.get("errors", []))
         has_inf_or_missing = any(
-            df[c].isna().any() or (pd.api.types.is_numeric_dtype(df[c]) and np.isinf(df[c]).any())
-            for c in df.columns
+            df_working.iloc[:, i].isna().any()
+            or (pd.api.types.is_numeric_dtype(df_working.iloc[:, i]) and np.isinf(df_working.iloc[:, i]).any())
+            for i in range(df_working.shape[1])
         )
 
         if not is_valid:
@@ -1099,17 +1119,20 @@ class AgentOrchestrator:
         self.layer5.checkpoints.save_checkpoint(
             run_id=run_id,
             stage_name="layer1_validation",
-            dataframe=df,
+            dataframe=df_working,
             state={"validation_status": v_status, "errors": errors, "warnings": warnings},
         )
         if state.get("mlflow_run_id"):
             self.layer5.tracker.log_param("layer1.status", v_status, run_id=state["mlflow_run_id"])
 
         elapsed = (time.perf_counter() - t0) * 1000.0
+        llm_status = report.get("llm_status") or {}
+        l1_llm_used = bool(llm_status.get("llm_used", False))
         reason = (
             f"Verdict={v_status}. Target type={report.get('detected_target_type')}, "
             f"missing_ratio={report.get('data_profile', {}).get('missing_ratio', 0):.2%}, "
-            f"warnings={len(warnings)}, errors={len(errors)}."
+            f"warnings={len(warnings)}, errors={len(errors)}. "
+            f"({llm_status.get('status_message', 'Deterministic check')})"
         )
         if v_status == "WARNING":
             reason += " Routing to Auto-Remediate Agent before Layer 2."
@@ -1123,11 +1146,14 @@ class AgentOrchestrator:
             decision=f"Validation Verdict: {v_status}",
             reason=reason,
             duration_ms=elapsed,
+            llm_used=l1_llm_used,
         )
         return {
-            "df_validated": df,
+            "df_validated": df_working,
             "validation_report": report,
             "validation_status": v_status,
+            "target_col": report.get("target_col", state.get("target_col")),
+            "target_cols": report.get("target_cols", state.get("target_cols")),
             "stopped_early": stopped,
             "node_statuses": statuses,
             "agent_decisions": decisions,
@@ -1681,6 +1707,10 @@ class AgentOrchestrator:
         llm_model: str | None = None,
         api_key: str | None = None,
         simulate_bad_feature: bool = False,
+        target_cols: list[str] | None = None,
+        unsupervised_mode: bool = False,
+        approved_cleaning_ids: list[str] | None = None,
+        rejected_cleaning_ids: list[str] | None = None,
     ) -> PipelineState:
         run_id = f"agent_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
         return {
@@ -1688,8 +1718,12 @@ class AgentOrchestrator:
             "dataset_name": dataset_name,
             "df_raw": df.copy(),
             "target_col": target_col,
+            "target_cols": target_cols,
+            "unsupervised_mode": unsupervised_mode,
             "timestamp_col": timestamp_col,
             "group_col": group_col,
+            "approved_cleaning_ids": approved_cleaning_ids,
+            "rejected_cleaning_ids": rejected_cleaning_ids,
             "domain": domain,
             "requested_domain": domain,
             "use_streaming": use_streaming,

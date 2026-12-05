@@ -33,6 +33,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
+from layer1_validation import apply_approved_cleaning
 from layer1_validation import get_module_info as get_layer1_info
 from layer1_validation import validate_upload as layer1_validate
 from layer2_analysis import get_module_info as get_layer2_info
@@ -50,6 +51,7 @@ from agent_ui import (
     render_agent_layer_5,
     render_agent_orchestrator_ui,
     render_eda_copilot_panel,
+    render_validation_report_details,
 )
 
 # Page configuration
@@ -101,9 +103,15 @@ def init_session_state():
     defaults = {
         "df_input": None,
         "df_raw": None,
+        "df_cleaned": None,
         "target_col": None,
+        "target_cols": [],
+        "unsupervised_mode": False,
         "timestamp_col": None,
         "group_col": None,
+        "layer1_report": None,
+        "approved_cleaning_ids": [],
+        "rejected_cleaning_ids": [],
         "domain": "general",
         "use_streaming": False,
         "threshold": 0.5,
@@ -285,63 +293,174 @@ def upload_dataset_file(uploaded_file) -> pd.DataFrame | None:
 # ─── Layer Rendering ───────────────────────────────────────────────────────────
 
 def render_layer_1(df: pd.DataFrame, session: dict) -> dict:
-    """Render Layer 1: Data Validation."""
+    """Render Layer 1: LLM-Driven Data Validation."""
     st.subheader("🛡️ Layer 1: Data Validation")
-    st.caption("Schema compliance, column role detection, and data quality profiling.")
+    st.caption("LLM-driven dataset understanding, intelligent multi-target configuration, quality validation, and approval-gated cleaning.")
 
     agent_state = session.get("agent_final_state")
     if agent_state:
         render_agent_layer_1(df, agent_state)
 
-    with st.expander("⚙️ Run / Override Validation Manually", expanded=not bool(agent_state)):
-        target_col = session.get("target_col") or ""
+    with st.expander("⚙️ Run / Override Validation & Target Configuration", expanded=not bool(agent_state)):
+        col_llm1, col_llm2 = st.columns([1.2, 1.8])
+        with col_llm1:
+            l1_brain = st.selectbox(
+                "Validation Reasoning Engine",
+                ["Auto (Ollama / Gemini -> Fallback)", "Local LLM (Ollama)", "Google Gemini LLM", "Deterministic Fallback Only"],
+                key="l1_brain_select",
+            )
+        with col_llm2:
+            l1_model = None
+            l1_api_key = None
+            if l1_brain == "Local LLM (Ollama)":
+                l1_mode = "ollama"
+                l1_model = st.text_input("Ollama Model", value="qwen2.5:3b", key="l1_ollama_model")
+            elif l1_brain == "Google Gemini LLM":
+                l1_mode = "gemini"
+                l1_model = st.text_input("Gemini Model", value="gemini-2.5-flash", key="l1_gemini_model")
+                l1_api_key = st.text_input("Gemini API Key", type="password", value=os.environ.get("GEMINI_API_KEY", ""), key="l1_gemini_key")
+            elif l1_brain == "Deterministic Fallback Only":
+                l1_mode = "rule_based"
+            else:
+                l1_mode = "auto"
+
+        df_columns = [str(c) for c in df.columns] if df is not None else []
+        target_mode = st.radio(
+            "Target Selection Mode",
+            ["Auto-Identify with LLM", "Manual Target Selection (Single / Multi-Target)", "Unsupervised (No Target)"],
+            horizontal=True,
+            key="l1_target_mode",
+        )
+
+        selected_target_cols: list[str] | None = None
+        unsupervised_flag = target_mode == "Unsupervised (No Target)"
+        manual_override_flag = target_mode != "Auto-Identify with LLM"
+
+        if target_mode == "Manual Target Selection (Single / Multi-Target)":
+            default_tcols = [c for c in (session.get("target_cols") or ([session["target_col"]] if session.get("target_col") else [])) if c in df_columns]
+            selected_target_cols = st.multiselect(
+                "Target Column(s) — select 1 (Univariate), 2 (Bivariate), or >2 (Multivariate)",
+                options=df_columns,
+                default=default_tcols,
+                key="l1_target_multiselect",
+            )
+
         timestamp_col = session.get("timestamp_col") or ""
         group_col = session.get("group_col") or ""
-        df_columns = list(df.columns) if df is not None else []
-
-        if df_columns:
-            default_target_idx = (
-                df_columns.index(target_col)
-                if target_col in df_columns
-                else (df_columns.index("target") if "target" in df_columns else 0)
-            )
-            target_col = st.selectbox("Target column (anomaly flag)", df_columns, default_target_idx)
+        c_ts, c_grp = st.columns(2)
+        with c_ts:
             timestamp_col = st.selectbox(
                 "Timestamp column (optional)",
                 [""] + df_columns,
                 0 if timestamp_col not in df_columns else (df_columns.index(timestamp_col) + 1 if timestamp_col else 0),
+                key="l1_ts_select",
             )
+        with c_grp:
             group_col = st.selectbox(
                 "Group/Device ID column (optional)",
                 [""] + df_columns,
                 0 if group_col not in df_columns else (df_columns.index(group_col) + 1 if group_col else 0),
+                key="l1_grp_select",
             )
-        else:
-            target_col = st.text_input("Target column (anomaly flag)", value=target_col)
-            timestamp_col = st.text_input("Timestamp column (optional)", value=timestamp_col)
-            group_col = st.text_input("Group/Device ID column (optional)", value=group_col)
 
-        if st.button("Run Validation", key="run_layer1_btn"):
-            with st.spinner("Validating data..."):
+        if st.button("Run Validation", type="primary", key="run_layer1_btn"):
+            with st.spinner("Running Layer 1 LLM + Deterministic Validation..."):
                 result = layer1_validate(
                     df,
-                    target_col=target_col or None,
+                    target_cols=selected_target_cols,
+                    unsupervised=unsupervised_flag,
+                    manual_override=manual_override_flag,
                     timestamp_col=timestamp_col or None,
                     group_col=group_col or None,
+                    agent_mode=l1_mode,  # type: ignore[arg-type]
+                    llm_model=l1_model,
+                    api_key=l1_api_key,
                 )
-            session["target_col"] = target_col
-            session["timestamp_col"] = timestamp_col
-            session["group_col"] = group_col
+            session["layer1_report"] = result
+            session["target_col"] = result.get("target_col")
+            session["target_cols"] = result.get("target_cols", [])
+            session["unsupervised_mode"] = bool((result.get("target_configuration") or {}).get("unsupervised", False))
+            session["timestamp_col"] = result.get("detected_timestamp_col") or timestamp_col
+            session["group_col"] = result.get("detected_group_col") or group_col
             session["layer_complete"]["layer1"] = True
             if "pipeline_result" not in session or session["pipeline_result"] is None:
                 session["pipeline_result"] = {}
             session["pipeline_result"]["validation_report"] = result
             save_session_state()
-            st.success(f"Validation complete! Target type: {result.get('detected_target_type', 'unknown')} | Missing: {result.get('data_profile', {}).get('missing_ratio', 0):.2%}")
-            if result.get("errors"):
-                st.error(f"Errors: {', '.join(result['errors'])}")
-            if result.get("warnings"):
-                st.warning(f"Warnings: {', '.join(result['warnings'])}")
+
+    l1_rep = session.get("layer1_report")
+    if l1_rep:
+        st.success(
+            f"Validation Status: **{l1_rep.get('validation_status', 'PASS')}** | "
+            f"Config: **{(l1_rep.get('target_configuration') or {}).get('config_type', 'unsupervised')}** | "
+            f"Target type: `{l1_rep.get('detected_target_type', 'unknown')}` | "
+            f"Missing: `{l1_rep.get('data_profile', {}).get('missing_ratio', 0):.2%}`"
+        )
+        render_validation_report_details(df, l1_rep, key_prefix="standalone_l1")
+
+        recs = l1_rep.get("recommended_cleaning") or []
+        if recs:
+            with st.expander("🧹 Review & Approve Recommended Cleaning Actions", expanded=True):
+                st.caption("Original uploaded dataset is preserved untouched. Approved actions apply only to a separate working copy.")
+                approved_ids: list[str] = []
+                rejected_ids: list[str] = []
+                for rec in recs:
+                    aid = str(rec.get("action_id", ""))
+                    c_a, c_b = st.columns([3.0, 1.3])
+                    with c_a:
+                        st.markdown(
+                            f"**{rec.get('action_type')}** on `{', '.join(rec.get('target_columns') or ['dataset'])}` "
+                            f"(strategy: `{rec.get('strategy')}`, ~{rec.get('estimated_affected_count', 0)} affected)\n\n"
+                            f"- *Why recommended:* {rec.get('why_recommended', rec.get('reason', ''))}\n"
+                            f"- *If ignored:* {rec.get('if_ignored', '-')}"
+                        )
+                    with c_b:
+                        decision = st.radio(
+                            "Decision",
+                            ["Pending", "Approve", "Reject"],
+                            horizontal=True,
+                            key=f"clean_dec_{aid}",
+                            label_visibility="collapsed",
+                        )
+                        if decision == "Approve":
+                            approved_ids.append(aid)
+                        elif decision == "Reject":
+                            rejected_ids.append(aid)
+                    st.divider()
+
+                if st.button("Apply Approved Cleaning (Working Copy)", key="apply_l1_clean_btn"):
+                    df_orig = l1_rep.get("df_original") if isinstance(l1_rep.get("df_original"), pd.DataFrame) else df
+                    clean_res = apply_approved_cleaning(
+                        df_orig,
+                        recs,
+                        approved_action_ids=approved_ids,
+                        rejected_action_ids=rejected_ids,
+                    )
+                    session["df_cleaned"] = clean_res["df_cleaned"]
+                    session["approved_cleaning_ids"] = approved_ids
+                    session["rejected_cleaning_ids"] = rejected_ids
+                    l1_rep["cleaning_execution"] = {
+                        k: clean_res[k]
+                        for k in (
+                            "applied_actions", "rejected_actions", "pending_actions",
+                            "failed_actions", "total_records_or_values_affected",
+                            "before_shape", "after_shape", "original_preserved",
+                        )
+                    }
+                    st.success(
+                        f"Cleaning applied to working copy! {len(clean_res['applied_actions'])} approved, "
+                        f"{len(clean_res['rejected_actions'])} rejected, "
+                        f"{clean_res['total_records_or_values_affected']} record(s)/value(s) updated. Original dataset preserved."
+                    )
+
+        if isinstance(session.get("df_cleaned"), pd.DataFrame):
+            st.download_button(
+                "📥 Download Cleaned Working Copy (.csv)",
+                data=session["df_cleaned"].to_csv(index=False).encode("utf-8"),
+                file_name="validated_cleaned_dataset.csv",
+                mime="text/csv",
+                key="dl_l1_cleaned_csv",
+            )
 
     return {"target_col": session.get("target_col"), "timestamp_col": session.get("timestamp_col"), "group_col": session.get("group_col")}
 
@@ -543,7 +662,13 @@ def render_sidebar() -> dict:
             "eda_report",
             "layer5_summary",
             "layer5_drift_report",
+            "layer1_report",
+            "df_cleaned",
             "target_col",
+            "target_cols",
+            "unsupervised_mode",
+            "approved_cleaning_ids",
+            "rejected_cleaning_ids",
             "timestamp_col",
             "group_col",
         ):
