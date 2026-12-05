@@ -649,10 +649,12 @@ def _render_kpi_strip(state: dict[str, Any]) -> None:
     rid = l5_sum.get("mlflow_run_id")
     rid_short = (rid[:8] + "...") if rid else "-"
 
+    task_lbl = str(model_res.get("task_type") or (state.get("modelling_decision") or {}).get("task_type") or "auto")
+    cv_lbl = str((state.get("modelling_decision") or {}).get("cv_strategy", "-"))
     kpis = [
         ("Layer 1 Verdict", v_status, f"Domain: {state.get('domain', '-')}", "#0EA5E9"),
         ("Layer 2 Gate", g_status, f"Verification attempts: {g_attempts}", "#8B5CF6"),
-        ("Champion Model", champ, f"CV: {(state.get('modelling_decision') or {}).get('cv_strategy', '-')}", "#10B981"),
+        ("Champion Model", champ, f"Task: {task_lbl} | CV: {cv_lbl}", "#10B981"),
         ("Anomalies Flagged", str(anomalies), f"MLflow: {rid_short}", "#F59E0B"),
         ("Total Latency", f"{total_ms:,.1f} ms", f"{len(decisions)} agent steps", "#6366F1"),
         ("Data Drift", drift_label, drift_sub, "#EF4444" if drift_label == "Detected" else "#14B8A6"),
@@ -923,27 +925,38 @@ def render_agent_layer_2(df: pd.DataFrame, state: dict[str, Any]) -> None:
 
 
 def render_agent_layer_3(df: pd.DataFrame, state: dict[str, Any]) -> None:
-    """Render clean Layer 3: Modelling metrics, feature importance & scored CSV export."""
+    """Render Agent-driven Layer 3: Task plan, Model Arena leaderboard, metrics & predictions export."""
     model_res = state.get("pipeline_result") or {}
     if not model_res:
         st.info("Modelling skipped because pipeline stopped early.")
         return
 
     md = state.get("modelling_decision") or {}
+    m_plan = model_res.get("modelling_plan") or state.get("modelling_plan") or {}
+    task_type = str(model_res.get("task_type") or md.get("task_type") or "auto").upper()
     eval_metrics = model_res.get("evaluation_metrics", {})
     ab = model_res.get("ab_comparison") or {}
     ab_text = (
-        f" | **A/B Champion:** `{ab.get('champion')}` ({ab.get('primary_metric')}={ab.get('champion_score')})"
+        f" | **Champion:** `{ab.get('champion')}` ({ab.get('primary_metric')}={ab.get('champion_score')})"
         if ab.get("champion")
         else ""
     )
-    st.info(f"**Routing Decision:** {md.get('routing_decision', {}).get('decision', 'N/A')} | **CV:** {md.get('cv_strategy', 'N/A')}{ab_text}")
+    st.info(
+        f"**Detected Task:** `{task_type}` | **CV:** `{md.get('cv_strategy', 'N/A')}`{ab_text}"
+        + (f"\n\n**Agent Strategy:** {m_plan.get('reasoning')}" if m_plan.get("reasoning") else "")
+    )
 
     if eval_metrics:
         m_cols = st.columns(min(4, max(1, len(eval_metrics))))
         for idx, (mk, mv) in enumerate(list(eval_metrics.items())[:4]):
             fmt_val = f"{mv:.4f}" if isinstance(mv, float) else str(mv)
             m_cols[idx].metric(str(mk).upper(), fmt_val)
+
+    leaderboard = model_res.get("leaderboard") or []
+    if leaderboard:
+        with st.container(border=True):
+            st.markdown("**🏆 Dynamic Agent Model Arena Leaderboard**")
+            st.dataframe(pd.DataFrame(leaderboard), width="stretch", hide_index=True)
 
     col_l3_a, col_l3_b = st.columns(2)
     with col_l3_a:
@@ -963,7 +976,24 @@ def render_agent_layer_3(df: pd.DataFrame, state: dict[str, Any]) -> None:
             )
     with col_l3_b:
         scores = model_res.get("anomaly_scores", [])
-        if scores:
+        if task_type == "REGRESSION" and model_res.get("predictions_raw") and model_res.get("target_col") in df.columns:
+            t_col = model_res["target_col"]
+            y_act = pd.to_numeric(df[t_col], errors="coerce").iloc[:250].tolist()
+            y_prd = list(model_res["predictions_raw"][:250])
+            r_fig = go.Figure()
+            r_fig.add_trace(go.Scatter(y=y_act, mode="lines", name="Actual", line=dict(color="#38BDF8", width=2)))
+            r_fig.add_trace(go.Scatter(y=y_prd, mode="lines", name="Predicted", line=dict(color="#10B981", width=2, dash="dot")))
+            r_fig.update_layout(
+                title=dict(text=f"📈 Actual vs Predicted ({t_col}, First 250 Rows)", font=dict(size=14)),
+                height=300,
+                margin=dict(l=10, r=16, t=42, b=24),
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",
+                xaxis_title="Sample Index",
+                yaxis_title=str(t_col),
+            )
+            st.plotly_chart(r_fig, width="stretch", key="sidebar_l3_reg_chart")
+        elif scores:
             s_fig = go.Figure()
             s_fig.add_trace(
                 go.Scatter(
@@ -993,6 +1023,9 @@ def render_agent_layer_3(df: pd.DataFrame, state: dict[str, Any]) -> None:
     if isinstance(df_eng, pd.DataFrame) and len(scores_full) == len(df_eng):
         thr_val = float(model_res.get("threshold", 0.5))
         preview_df = df_eng.copy()
+        raw_preds = model_res.get("predictions_raw")
+        if isinstance(raw_preds, list) and len(raw_preds) == len(preview_df):
+            preview_df["_predicted"] = raw_preds
         preview_df["_anomaly_score"] = scores_full
         preview_df["_is_anomaly"] = preview_df["_anomaly_score"] > thr_val
         flagged = preview_df[preview_df["_is_anomaly"]].sort_values("_anomaly_score", ascending=False)
@@ -1000,12 +1033,13 @@ def render_agent_layer_3(df: pd.DataFrame, state: dict[str, Any]) -> None:
 
         h_col1, h_col2 = st.columns([2.5, 1.2])
         with h_col1:
-            st.markdown(f"**🚨 Top Flagged Anomalous Records ({len(flagged)} total above threshold {thr_val:.2f}):**")
+            rec_label = "Residual Outliers / Anomalies" if task_type == "REGRESSION" else "Flagged Anomalous Records"
+            st.markdown(f"**🚨 Top {rec_label} ({len(flagged)} total above threshold {thr_val:.2f}):**")
         with h_col2:
             st.download_button(
                 "📥 Download Scored Dataset (.csv)",
                 data=preview_df.to_csv(index=False).encode("utf-8"),
-                file_name="scored_anomaly_predictions.csv",
+                file_name="scored_predictions.csv",
                 mime="text/csv",
                 key="btn_download_scored_csv",
             )
@@ -1187,7 +1221,7 @@ def render_agent_orchestrator_ui(df: pd.DataFrame, session: Any) -> None:
             agent_mode = "rule_based"
 
         with st.expander("⚙️ Advanced Options & Dataset Preview", expanded=False):
-            opt1, opt2 = st.columns(2)
+            opt1, opt2, opt3 = st.columns([1.0, 1.0, 1.4])
             with opt1:
                 use_streaming = st.checkbox(
                     "Streaming Mode (Low Latency)",
@@ -1201,6 +1235,14 @@ def render_agent_orchestrator_ui(df: pd.DataFrame, session: Any) -> None:
                     value=False,
                     help="Injects a leaked/bad feature in Layer 2 to demo Verification Gate self-repair.",
                     key="agent_sim_bad_feat",
+                )
+            with opt3:
+                target_opts = ["Auto-Detect (Agent Decides)", *[str(c) for c in df.columns], "None (Force Unsupervised)"]
+                target_override_choice = st.selectbox(
+                    "Target Column (Optional Override)",
+                    options=target_opts,
+                    index=0,
+                    key="agent_target_override",
                 )
             preview_head, detected_pii = mask_dataframe_pii(df.head(5))
             if detected_pii:
@@ -1229,10 +1271,17 @@ def render_agent_orchestrator_ui(df: pd.DataFrame, session: Any) -> None:
                 feed_placeholder = st.empty()
 
     if run_clicked:
+        if target_override_choice == "Auto-Detect (Agent Decides)":
+            resolved_target_arg = session.get("target_col") or None
+        elif target_override_choice == "None (Force Unsupervised)":
+            resolved_target_arg = "__UNSUPERVISED__"
+        else:
+            resolved_target_arg = target_override_choice
+
         initial_state = orchestrator.build_initial_state(
             df=df,
             dataset_name=f"ui_{domain}_dataset",
-            target_col=session.get("target_col") or None,
+            target_col=resolved_target_arg,
             timestamp_col=session.get("timestamp_col") or None,
             group_col=session.get("group_col") or None,
             domain=domain,

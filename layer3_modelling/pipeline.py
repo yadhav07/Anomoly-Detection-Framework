@@ -1,4 +1,4 @@
-"""Layer 3: Pipeline orchestrating Blocks 1-6."""
+"""Layer 3: Dynamic Agent-Driven Pipeline orchestrating the Model Arena."""
 
 from __future__ import annotations
 
@@ -8,14 +8,7 @@ from typing import Any, Dict, Optional
 
 import pandas as pd
 
-from .blocks import (
-    block1_cv_selector,
-    block2_tabpfn_zeroshot,
-    block3_decision_engine,
-    block4_adaptive_baseline,
-    block5_autogluon_ensemble,
-    block6_unified_summary,
-)
+from .blocks.agent_arena import resolve_task_type, run_dynamic_agent_modelling
 
 
 def run_pipeline(
@@ -27,9 +20,11 @@ def run_pipeline(
     use_streaming: bool = False,
     save_results: bool = True,
     threshold: Optional[float] = None,
+    agent_plan: Optional[Dict[str, Any]] = None,
+    eda_report: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Run the full Layer 3 modelling pipeline and return a unified summary."""
-    from dkb import get_metric_priorities, get_thresholds, load_domain_rules
+    """Run the Layer 3 Agent-driven modelling arena and return a unified summary."""
+    from dkb import get_thresholds, load_domain_rules
 
     load_domain_rules(domain)
     dkb_thresholds = get_thresholds(domain)
@@ -37,69 +32,16 @@ def run_pipeline(
         threshold if threshold is not None else dkb_thresholds.get("anomaly_threshold", 0.5)
     )
 
-    # --- Block 1: CV Selector ---
-    train_df, holdout_df, cv_strategy = block1_cv_selector(
-        df,
-        target_col=target_col,
-        group_col=group_col,
-        timestamp_col=timestamp_col,
-    )
-
-    # --- Block 3: Decision Engine ---
-    routing_decision = block3_decision_engine(
-        df,
+    summary = run_dynamic_agent_modelling(
+        df=df,
         target_col=target_col,
         timestamp_col=timestamp_col,
         group_col=group_col,
         domain=domain,
         use_streaming=use_streaming,
-    )
-
-    # --- Block 4: Adaptive Baseline ---
-    adaptive_scores = block4_adaptive_baseline(
-        df, target_col=target_col, timestamp_col=timestamp_col
-    )
-
-    route_name = routing_decision.get("decision", "ab_champion")
-
-    # --- Block 2: TabPFN Zero-Shot (for ab_champion route) ---
-    tabpfn_results = None
-    if route_name == "ab_champion":
-        tabpfn_results = block2_tabpfn_zeroshot(
-            train_df,
-            target_col=target_col,
-            timestamp_col=timestamp_col,
-            holdout_df=holdout_df,
-            group_col=group_col,
-        )
-
-    # --- Block 5: AutoGluon / HistGB / Unsupervised Ensemble ---
-    autogluon_results = None
-    if route_name != "baseline_only":
-        autogluon_results = block5_autogluon_ensemble(
-            train_df,
-            holdout_df,
-            target_col=target_col,
-            metric_priority=get_metric_priorities(domain).get("primary", "f1"),
-            domain=domain,
-            timestamp_col=timestamp_col,
-            group_col=group_col,
-        )
-
-    # --- Block 6: Unified Summary ---
-    summary = block6_unified_summary(
-        tabpfn_results=tabpfn_results,
-        autogluon_results=autogluon_results,
-        cv_metadata={
-            "strategy": cv_strategy,
-            "train_size": len(train_df),
-            "holdout_size": len(holdout_df),
-        },
-        routing_decision=routing_decision,
-        adaptive_scores=adaptive_scores,
-        domain=domain,
-        df=df,
         threshold=resolved_threshold,
+        agent_plan=agent_plan,
+        eda_report=eda_report,
     )
 
     if save_results:

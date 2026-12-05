@@ -17,22 +17,33 @@ TARGET_TYPE = {"binary", "multiclass", "regression", "unsupervised"}
 
 
 def _detect_task_type(y: Optional[pd.Series]) -> str:
-    """Detect whether task is unsupervised, binary, multiclass, or regression."""
+    """Detect whether task is unsupervised, binary, imbalanced_binary, multiclass, or regression."""
     if y is None or len(y) == 0:
         return "unsupervised"
-    unique = y.dropna().unique()
-    n_classes = len(unique)
+    non_null = y.dropna()
+    n_classes = int(non_null.nunique())
     if n_classes <= 1:
         return "unsupervised"
     if n_classes == 2:
-        _, counts = np.unique(y.dropna().astype(str), return_counts=True)
+        _, counts = np.unique(non_null.astype(str), return_counts=True)
         min_c, max_c = counts.min(), counts.max()
         if min_c > 0 and max_c / min_c > 20 and min_c < 100:
             return "imbalanced_binary"
         return "binary"
-    if 2 < n_classes <= 20:
+
+    # Numeric target checks: non-integer floats are always regression even with few samples
+    if pd.api.types.is_numeric_dtype(non_null) and not pd.api.types.is_bool_dtype(non_null):
+        vals = pd.to_numeric(non_null, errors="coerce").dropna().to_numpy(dtype=float)
+        if len(vals) > 0 and pd.api.types.is_float_dtype(non_null):
+            if not np.allclose(vals, np.round(vals)):
+                return "regression"
+        if n_classes <= 15:
+            return "multiclass"
+        return "regression"
+
+    if 2 < n_classes <= 30:
         return "multiclass"
-    return "regression"
+    return "unsupervised"
 
 
 def block1_cv_selector(
@@ -97,7 +108,7 @@ def block1_cv_selector(
     elif target_col is not None and target_col in train_df.columns:
         y = train_df[target_col].dropna()
         task_type = _detect_task_type(y)
-        if task_type in ("imbalanced_binary", "binary"):
+        if task_type in ("imbalanced_binary", "binary", "multiclass"):
             cv_strategy = "StratifiedKFold"
         else:
             cv_strategy = "KFold"

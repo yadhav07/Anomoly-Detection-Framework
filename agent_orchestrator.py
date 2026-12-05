@@ -37,6 +37,7 @@ from pydantic import BaseModel, Field
 from dkb import get_metric_priorities, get_thresholds, load_domain_rules
 from layer1_validation import validate_upload as layer1_validate
 from layer2_analysis import run_eda_analysis as layer2_run
+from layer3_modelling.blocks.agent_arena import resolve_task_type
 from layer3_modelling.pipeline import run_pipeline as layer3_run
 from layer4_reporting.blocks.pipeline import ReportingPipeline
 from layer5_versioning import Layer5Pipeline, agent_context, timed_block
@@ -77,6 +78,14 @@ class AgentDriftActionPlan(BaseModel):
     recommended_action: str = "Continue serving; no drift detected."
     retraining_required: bool = False
     explanation: str = ""
+
+
+class AgentModellingPlan(BaseModel):
+    task_type: Literal["binary", "multiclass", "regression", "unsupervised"] = "binary"
+    primary_metric: str = "roc_auc"
+    scaler: Literal["standard", "robust"] = "standard"
+    candidate_models: list[str] = Field(default_factory=list)
+    reasoning: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -182,8 +191,11 @@ def _detect_roles(
     timestamp_col: str | None,
     group_col: str | None,
 ) -> tuple[str | None, str | None, str | None]:
-    resolved_target = target_col if (target_col and target_col in df.columns) else None
-    if resolved_target is None:
+    if target_col == "__UNSUPERVISED__":
+        resolved_target: str | None = None
+    else:
+        resolved_target = target_col if (target_col and target_col in df.columns) else None
+    if resolved_target is None and target_col != "__UNSUPERVISED__":
         preferred_targets = (
             "target",
             "anomaly",
@@ -235,7 +247,7 @@ def _detect_roles(
         "malignant",
         "benign",
     }
-    if resolved_target is None:
+    if resolved_target is None and target_col != "__UNSUPERVISED__":
         for col in df.columns:
             if _is_id_column(col):
                 continue
@@ -352,7 +364,7 @@ class AgentBrain:
         else:
             rec_pathway = "AutoGluon Ensemble"
 
-        problem_type = "binary_classification" if target_col else "unsupervised_anomaly"
+        problem_type = resolve_task_type(df, target_col) if target_col else "unsupervised"
         fallback_plan = AgentStrategyPlan(
             resolved_domain=resolved_domain,  # type: ignore[arg-type]
             problem_type=problem_type,
@@ -603,6 +615,100 @@ class AgentBrain:
             return parsed, llm_used, note
         return fallback, False, note
 
+    def plan_modelling(
+        self,
+        df: pd.DataFrame,
+        eda_report: dict[str, Any],
+        target_col: str | None,
+        timestamp_col: str | None,
+        group_col: str | None,
+        domain: str,
+        use_streaming: bool,
+        dkb_rules: dict[str, Any],
+    ) -> tuple[AgentModellingPlan, bool, str | None]:
+        """Dynamically select modelling task, preprocessing, and model arena portfolio for any dataset."""
+        task_type = resolve_task_type(df, target_col) if (target_col and target_col in df.columns) else "unsupervised"
+        n_rows = int(len(df))
+        n_cols = int(df.shape[1])
+
+        outlier_total = int((eda_report.get("outliers") or {}).get("summary", 0))
+        num_count = max(len(df.select_dtypes(include=[np.number]).columns), 1)
+        outlier_rate = outlier_total / max(n_rows * num_count, 1)
+        scaler: Literal["standard", "robust"] = "robust" if outlier_rate > 0.08 else "standard"
+
+        if use_streaming or task_type == "unsupervised":
+            task_type = "unsupervised"
+            primary_metric = "silhouette_score"
+            if use_streaming:
+                candidates = ["AdaptiveBaseline"]
+                why = f"Streaming mode active -> low-latency AdaptiveBaseline (window={dkb_rules.get('rolling_window_size', 10)})."
+            else:
+                candidates = ["IsolationForest", "AdaptiveBaseline"]
+                if n_rows <= 4000 and num_count >= 2:
+                    candidates.append("LocalOutlierFactor")
+                why = f"No labeled target detected ({n_rows}x{n_cols}, outlier_rate={outlier_rate:.1%}) -> Agent unsupervised consensus arena {candidates}."
+        elif task_type == "regression":
+            primary_metric = "r2"
+            if n_rows > 12000:
+                candidates = ["HistGradientBoostingRegressor", "RidgeRegression", "RandomForestRegressor"]
+            elif outlier_rate > 0.10:
+                candidates = ["HistGradientBoostingRegressor", "HuberRegressor", "RandomForestRegressor", "ExtraTreesRegressor"]
+            else:
+                candidates = ["HistGradientBoostingRegressor", "RandomForestRegressor", "ExtraTreesRegressor", "RidgeRegression"]
+            why = f"Continuous target '{target_col}' detected ({n_rows}x{n_cols}, scaler={scaler}) -> Agent regression arena comparing {candidates}."
+        elif task_type == "multiclass":
+            primary_metric = "macro_f1"
+            if n_rows > 12000:
+                candidates = ["HistGradientBoosting", "LogisticRegression", "RandomForest"]
+            else:
+                candidates = ["HistGradientBoosting", "RandomForest", "ExtraTrees", "LogisticRegression"]
+            why = f"Multi-class target '{target_col}' detected ({n_rows}x{n_cols}, scaler={scaler}) -> Agent multiclass arena comparing {candidates}."
+        else:  # binary
+            primary_metric = "f1" if domain in ("finance_fraud", "iot_streaming") else "roc_auc"
+            if n_rows > 12000:
+                candidates = ["HistGradientBoosting", "LogisticRegression", "RandomForest"]
+            else:
+                candidates = ["HistGradientBoosting", "RandomForest", "ExtraTrees", "LogisticRegression"]
+            why = f"Binary target '{target_col}' ({n_rows}x{n_cols}, metric={primary_metric}, scaler={scaler}) -> Agent classification arena comparing {candidates}."
+
+        fallback_plan = AgentModellingPlan(
+            task_type=task_type,  # type: ignore[arg-type]
+            primary_metric=primary_metric,
+            scaler=scaler,
+            candidate_models=candidates,
+            reasoning=why,
+        )
+
+        if self.mode == "rule_based":
+            return fallback_plan, False, None
+
+        compact = {
+            "task_type": task_type,
+            "rows": n_rows,
+            "cols": n_cols,
+            "domain": domain,
+            "target_col": target_col,
+            "timestamp_col": timestamp_col,
+            "group_col": group_col,
+            "outlier_rate": round(outlier_rate, 4),
+            "top_correlations": (eda_report.get("correlations") or {}).get("top_correlated", [])[:5],
+            "available_models": candidates,
+            "suggested_metric": primary_metric,
+        }
+        prompt = (
+            "You are the Autonomous Layer 3 Modelling Agent.\n"
+            "Given this dataset profile and EDA summary, choose `task_type`, `primary_metric`, "
+            "`scaler` ('standard' or 'robust'), at least 2 `candidate_models` from `available_models`, and concise `reasoning`.\n"
+            f"Summary: {json.dumps(compact, default=str)}"
+        )
+        parsed, llm_used, note = self._call_llm_json(prompt, AgentModellingPlan)
+        if parsed is not None and isinstance(parsed, AgentModellingPlan):
+            valid_cands = [m for m in parsed.candidate_models if m in candidates]
+            parsed.task_type = task_type  # keep validated dataset task type consistent
+            parsed.candidate_models = valid_cands or candidates
+            return parsed, llm_used, note
+        return fallback_plan, False, note
+
 
 # ---------------------------------------------------------------------------
 # LangGraph Shared Pipeline State
@@ -641,6 +747,7 @@ class PipelineState(TypedDict, total=False):
     gate_status: str
     gate_attempts: int
 
+    modelling_plan: dict[str, Any]
     modelling_decision: dict[str, Any]
     pipeline_result: dict[str, Any]
     reporting_result: dict[str, Any]
@@ -1272,26 +1379,29 @@ class AgentOrchestrator:
         domain = state.get("domain", "general")
         use_streaming = bool(state.get("use_streaming", False))
         dkb_rules = (state.get("dkb_policy") or {}).get("rules", load_domain_rules(domain))
-        max_tabpfn = int(dkb_rules.get("max_rows_for_tabpfn", 10000))
-
-        n_rows = len(df)
-        has_text = any(
-            df[c].dtype == object and c not in {target_col, ts_col, grp_col} and df[c].nunique() > 20
-            for c in df.columns
-        )
-        if use_streaming:
-            route_label = "Adaptive Baseline\\n(Streaming)"
-            route_reason = f"Streaming mode enabled -> Adaptive Baseline (DKB rolling_window={dkb_rules.get('rolling_window_size', 10)})."
-        elif n_rows <= max_tabpfn and not has_text:
-            route_label = "TabPFN + AutoGluon\\n(A/B Champion)"
-            route_reason = f"{n_rows} rows <= DKB max_rows_for_tabpfn ({max_tabpfn}) -> TabPFN + AutoGluon A/B comparison."
-        else:
-            route_label = "AutoGluon Ensemble"
-            route_reason = f"{n_rows} rows > {max_tabpfn} or multimodal text -> AutoGluon Ensemble."
+        eda_report = state.get("eda_report") or {}
 
         work_df = df.copy()
         run_target = target_col if (target_col and target_col in work_df.columns) else None
         threshold = float(state.get("threshold", 0.5))
+
+        brain = AgentBrain(
+            mode=state.get("agent_mode", "rule_based"),  # type: ignore[arg-type]
+            model_name=state.get("llm_model"),
+            api_key=state.get("api_key"),
+        )
+        m_plan, llm_used, llm_note = brain.plan_modelling(
+            df=work_df,
+            eda_report=eda_report,
+            target_col=run_target,
+            timestamp_col=ts_col,
+            group_col=grp_col,
+            domain=domain,
+            use_streaming=use_streaming,
+            dkb_rules=dkb_rules,
+        )
+        plan_dict = m_plan.model_dump()
+        route_label = f"Agent Arena\\n({m_plan.task_type.title()})"
 
         with agent_context(agent_id="layer3_modelling_agent", run_id=run_id, stage="modelling"):
             with timed_block("agent:layer3_modelling", logger=self.layer5.logger):
@@ -1304,6 +1414,8 @@ class AgentOrchestrator:
                     use_streaming=use_streaming,
                     save_results=False,
                     threshold=threshold,
+                    agent_plan=plan_dict,
+                    eda_report=eda_report,
                 )
         summary.pop("_champion_estimator", None)
 
@@ -1319,6 +1431,7 @@ class AgentOrchestrator:
             self.layer5.tracker.log_metrics(num_metrics, run_id=ml_run_id)
             self.layer5.tracker.log_params(
                 {
+                    "layer3.task_type": summary.get("task_type"),
                     "layer3.champion_model": summary.get("champion_model"),
                     "layer3.cv_strategy": summary.get("cv_metadata", {}).get("strategy"),
                     "layer3.routing": summary.get("routing_decision", {}).get("decision"),
@@ -1331,7 +1444,11 @@ class AgentOrchestrator:
             run_id=run_id,
             stage_name="layer3_modelling",
             dataframe=df,
-            state={"champion_model": summary.get("champion_model"), "metrics": summary.get("evaluation_metrics")},
+            state={
+                "task_type": summary.get("task_type"),
+                "champion_model": summary.get("champion_model"),
+                "metrics": summary.get("evaluation_metrics"),
+            },
         )
 
         statuses = dict(state.get("node_statuses", {}))
@@ -1340,9 +1457,11 @@ class AgentOrchestrator:
 
         modelling_decision = {
             "route_label": route_label,
+            "task_type": summary.get("task_type", m_plan.task_type),
             "champion_model": summary.get("champion_model", "N/A"),
             "cv_strategy": summary.get("cv_metadata", {}).get("strategy", "N/A"),
             "routing_decision": summary.get("routing_decision", {}),
+            "candidates_evaluated": len(summary.get("leaderboard") or []),
         }
         elapsed = (time.perf_counter() - t0) * 1000.0
         eval_m = summary.get("evaluation_metrics") or {}
@@ -1350,18 +1469,23 @@ class AgentOrchestrator:
             f"{k.upper().replace('_', '-')}: {v:.3f}" if isinstance(v, float) else f"{k}: {v}"
             for k, v in list(eval_m.items())[:4]
         ) or "N/A"
+        reason = (
+            f"{m_plan.reasoning} Evaluators={len(summary.get('leaderboard') or [])}, "
+            f"CV={modelling_decision['cv_strategy']}. {metrics_str}."
+        )
+        if llm_note:
+            reason += f" ({llm_note})"
         decisions = self._record_decision(
             state.get("agent_decisions", []),
-            layer="Layer 3: Modelling Router",
+            layer="Layer 3: Dynamic Agent Arena",
             node="layer3_modelling",
-            decision=f"Routed: {route_label.replace(chr(10), ' ')} | Champion: {modelling_decision['champion_model']}",
-            reason=(
-                f"{route_reason} CV={modelling_decision['cv_strategy']}. "
-                f"Flagged {summary.get('anomaly_count', 0)} anomalies | {metrics_str}."
-            ),
+            decision=f"Task: {modelling_decision['task_type']} | Champion: {modelling_decision['champion_model']}",
+            reason=reason,
             duration_ms=elapsed,
+            llm_used=llm_used,
         )
         return {
+            "modelling_plan": plan_dict,
             "modelling_decision": modelling_decision,
             "pipeline_result": summary,
             "node_statuses": statuses,
