@@ -677,8 +677,12 @@ def _render_kpi_strip(state: dict[str, Any]) -> None:
 def _sync_session_from_agent(final_state: dict[str, Any], session: Any) -> None:
     """Sync Layer 1-5 outputs into Streamlit session_state for individual layer tabs."""
     session["target_col"] = final_state.get("target_col")
+    session["target_cols"] = final_state.get("target_cols") or ([final_state["target_col"]] if final_state.get("target_col") else [])
+    session["unsupervised_mode"] = bool(final_state.get("unsupervised_mode", False))
     session["timestamp_col"] = final_state.get("timestamp_col")
     session["group_col"] = final_state.get("group_col")
+    if final_state.get("validation_report"):
+        session["layer1_report"] = final_state["validation_report"]
     if final_state.get("eda_report"):
         session["eda_report"] = final_state["eda_report"]
     if final_state.get("pipeline_result"):
@@ -767,16 +771,129 @@ def render_eda_copilot_panel(
                     st.code(res["code"], language="python")
 
 
+def render_validation_report_details(
+    df: pd.DataFrame,
+    v_rep: dict[str, Any],
+    key_prefix: str = "l1_report",
+) -> None:
+    """Render rich Layer 1 LLM understanding, target config, decision explanations, and report export."""
+    if not v_rep:
+        return
+
+    llm_st = v_rep.get("llm_status") or {}
+    if llm_st:
+        if llm_st.get("llm_used"):
+            st.success(
+                f"🤖 **LLM Validation Active** (`{llm_st.get('provider')}` / `{llm_st.get('model')}`) — "
+                f"{llm_st.get('status_message', 'LLM reasoning applied.')}"
+            )
+        else:
+            st.warning(
+                f"⚡ **Deterministic Fallback Mode** (`{llm_st.get('provider', 'rule_based')}`) — "
+                f"{llm_st.get('status_message', 'LLM unavailable; Python-only checks executed.')}"
+            )
+
+    understanding = v_rep.get("dataset_understanding") or {}
+    if understanding:
+        with st.expander("🧠 Dataset Understanding & Column Interpretation", expanded=True):
+            src_badge = "🤖 LLM" if understanding.get("source") == "llm" else "⚡ Deterministic Fallback"
+            st.markdown(f"**Source:** `{src_badge}` &nbsp;|&nbsp; **Domain Guess:** `{understanding.get('domain_guess', 'general')}`")
+            st.info(understanding.get("human_summary") or understanding.get("dataset_purpose") or "")
+            if understanding.get("potential_quality_issues"):
+                st.markdown("**Potential Quality Issues Identified:**")
+                for issue in understanding["potential_quality_issues"]:
+                    st.markdown(f"- {issue}")
+            if understanding.get("suspicious_or_irrelevant_columns"):
+                st.markdown("**Suspicious / Irrelevant Columns:**")
+                st.dataframe(pd.DataFrame(understanding["suspicious_or_irrelevant_columns"]), width="stretch", hide_index=True)
+            interps = understanding.get("column_interpretations") or []
+            if interps:
+                st.dataframe(pd.DataFrame(interps), width="stretch", hide_index=True)
+
+    suggested = v_rep.get("suggested_targets") or {}
+    t_cfg = v_rep.get("target_configuration") or {}
+    if suggested or t_cfg:
+        with st.expander("🎯 Target Identification & Configuration", expanded=True):
+            c1, c2, c3 = st.columns(3)
+            c1.metric("Configuration Type", str(t_cfg.get("config_type", "unsupervised")).title())
+            sel_cols = t_cfg.get("target_cols") or []
+            c2.metric("Selected Targets", ", ".join(sel_cols) if sel_cols else "None (Unsupervised)")
+            c3.metric("Manual Override", "Yes" if t_cfg.get("manual_override") else "No (Auto)")
+            if t_cfg.get("consequences"):
+                st.info(f"**Configuration Impact:** {t_cfg['consequences']}")
+            if suggested.get("overall_reasoning"):
+                st.caption(f"**Target Identification Reasoning ({suggested.get('source', 'unknown')}):** {suggested['overall_reasoning']}")
+            if suggested.get("suggested_targets"):
+                st.markdown("**Suggested Candidate Targets:**")
+                st.dataframe(pd.DataFrame(suggested["suggested_targets"]), width="stretch", hide_index=True)
+            if suggested.get("non_target_columns"):
+                st.markdown("**Columns Excluded as Targets:**")
+                st.dataframe(pd.DataFrame(suggested["non_target_columns"]), width="stretch", hide_index=True)
+
+    findings = v_rep.get("validation_findings") or []
+    if findings:
+        with st.expander(f"🔍 Validation Findings & Beginner Explanations ({len(findings)})", expanded=True):
+            for f in findings:
+                sev = str(f.get("severity", "observation")).lower()
+                icon = "🔴 ERROR" if sev == "error" else ("🟠 WARNING" if sev == "warning" else "🔵 OBSERVATION")
+                src = "🤖 LLM+Python" if "llm" in str(f.get("source", "")) else "🐍 Python Check"
+                st.markdown(f"**{icon}** — **{f.get('title', 'Finding')}** (`{src}` | Cols: `{', '.join(f.get('affected_columns') or ['dataset'])}`)")
+                st.markdown(
+                    f"- **What was detected:** {f.get('what_was_detected', '-')}\n"
+                    f"- **Why it was detected:** {f.get('why_detected', '-')}\n"
+                    f"- **Why it matters:** {f.get('why_it_matters', '-')}\n"
+                    f"- **Evidence:** `{f.get('evidence', {})}`\n"
+                    f"- **Recommended action:** {f.get('recommended_action', '-')}\n"
+                    f"- **If ignored:** {f.get('if_ignored', '-')}"
+                )
+                st.divider()
+
+    clean_exec = v_rep.get("cleaning_execution") or {}
+    if clean_exec and (clean_exec.get("applied_actions") or clean_exec.get("rejected_actions") or clean_exec.get("pending_actions")):
+        with st.expander("🧹 Cleaning Actions Audit (Original Preserved)", expanded=False):
+            st.caption(
+                f"Original Preserved: `{clean_exec.get('original_preserved', True)}` | "
+                f"Shape: `{clean_exec.get('before_shape')}` -> `{clean_exec.get('after_shape')}` | "
+                f"Records/Values Affected: `{clean_exec.get('total_records_or_values_affected', 0)}`"
+            )
+            for label, key in (
+                ("Applied (Approved)", "applied_actions"),
+                ("Rejected", "rejected_actions"),
+                ("Pending Approval", "pending_actions"),
+                ("Failed", "failed_actions"),
+            ):
+                items = clean_exec.get(key) or []
+                if items:
+                    st.markdown(f"**{label} ({len(items)}):**")
+                    st.dataframe(pd.DataFrame(items), width="stretch", hide_index=True)
+
+    full_rep = v_rep.get("validation_report") or v_rep
+    try:
+        from layer1_validation import validation_report_to_json
+
+        rep_json = validation_report_to_json(full_rep)
+        st.download_button(
+            "📥 Download Layer 1 Validation Report (.json)",
+            data=rep_json,
+            file_name="layer1_validation_report.json",
+            mime="application/json",
+            key=f"{key_prefix}_dl_json",
+        )
+    except Exception:
+        pass
+
+
 def render_agent_layer_1(df: pd.DataFrame, state: dict[str, Any]) -> None:
     """Render clean Layer 1: Validation results from an Autonomous Agent run."""
     v_rep = state.get("validation_report") or {}
     strat = state.get("strategy_plan") or {}
     profile = v_rep.get("data_profile") or {}
+    t_cols = state.get("target_cols") or v_rep.get("target_cols") or ([state["target_col"]] if state.get("target_col") else [])
 
     c_v1, c_v2, c_v3, c_v4 = st.columns(4)
     c_v1.metric("Verdict", str(state.get("validation_status", "-")))
     c_v2.metric("Resolved Domain", str(state.get("domain", "-")))
-    c_v3.metric("Target Column", str(state.get("target_col") or "Unlabeled"))
+    c_v3.metric("Target Column(s)", ", ".join(t_cols) if t_cols else "Unlabeled")
     c_v4.metric("Missing Ratio", f"{float(profile.get('missing_ratio', 0.0)):.2%}")
 
     c_v5, c_v6, c_v7, c_v8 = st.columns(4)
@@ -797,14 +914,21 @@ def render_agent_layer_1(df: pd.DataFrame, state: dict[str, Any]) -> None:
     if v_rep.get("warnings"):
         st.warning(f"Warnings: {'; '.join(map(str, v_rep['warnings']))}")
 
-    col_types = profile.get("column_types") or {c: str(df[c].dtype) for c in df.columns}
+    render_validation_report_details(df, v_rep, key_prefix="agent_layer1")
+
+    col_types = profile.get("column_types") or {str(df.columns[i]): str(df.iloc[:, i].dtype) for i in range(df.shape[1])}
     schema_rows = []
     for col_name, dtype_str in col_types.items():
-        miss_cnt = int(df[col_name].isna().sum()) if col_name in df.columns else 0
-        uniq_cnt = int(df[col_name].nunique(dropna=True)) if col_name in df.columns else 0
+        if col_name in df.columns:
+            col_obj = df[col_name].iloc[:, 0] if isinstance(df[col_name], pd.DataFrame) else df[col_name]
+            miss_cnt = int(col_obj.isna().sum())
+            uniq_cnt = int(col_obj.nunique(dropna=True))
+        else:
+            miss_cnt = 0
+            uniq_cnt = 0
         role = (
             "🎯 Target"
-            if col_name == state.get("target_col")
+            if col_name in t_cols or col_name == state.get("target_col")
             else ("⏱️ Timestamp" if col_name == state.get("timestamp_col") else ("🆔 Group/ID" if col_name == state.get("group_col") else "Feature"))
         )
         schema_rows.append(
@@ -1237,13 +1361,20 @@ def render_agent_orchestrator_ui(df: pd.DataFrame, session: Any) -> None:
                     key="agent_sim_bad_feat",
                 )
             with opt3:
-                target_opts = ["Auto-Detect (Agent Decides)", *[str(c) for c in df.columns], "None (Force Unsupervised)"]
-                target_override_choice = st.selectbox(
-                    "Target Column (Optional Override)",
-                    options=target_opts,
+                target_mode_choice = st.selectbox(
+                    "Target Configuration",
+                    options=["Auto-Detect (Agent Decides)", "Manual Multi-Target Selection", "None (Force Unsupervised)"],
                     index=0,
-                    key="agent_target_override",
+                    key="agent_target_mode",
                 )
+                manual_target_cols: list[str] = []
+                if target_mode_choice == "Manual Multi-Target Selection":
+                    manual_target_cols = st.multiselect(
+                        "Select Target Column(s)",
+                        options=[str(c) for c in df.columns],
+                        default=[c for c in (session.get("target_cols") or []) if c in df.columns],
+                        key="agent_target_multiselect",
+                    )
             preview_head, detected_pii = mask_dataframe_pii(df.head(5))
             if detected_pii:
                 st.caption(f"🔒 Auto-masked PII in preview: {', '.join(detected_pii)}")
@@ -1271,17 +1402,25 @@ def render_agent_orchestrator_ui(df: pd.DataFrame, session: Any) -> None:
                 feed_placeholder = st.empty()
 
     if run_clicked:
-        if target_override_choice == "Auto-Detect (Agent Decides)":
+        if target_mode_choice == "Auto-Detect (Agent Decides)":
             resolved_target_arg = session.get("target_col") or None
-        elif target_override_choice == "None (Force Unsupervised)":
+            resolved_target_cols = session.get("target_cols") or None
+            is_unsup = bool(session.get("unsupervised_mode", False))
+        elif target_mode_choice == "None (Force Unsupervised)":
             resolved_target_arg = "__UNSUPERVISED__"
+            resolved_target_cols = []
+            is_unsup = True
         else:
-            resolved_target_arg = target_override_choice
+            resolved_target_cols = manual_target_cols
+            resolved_target_arg = manual_target_cols[0] if manual_target_cols else "__UNSUPERVISED__"
+            is_unsup = len(manual_target_cols) == 0
 
         initial_state = orchestrator.build_initial_state(
             df=df,
             dataset_name=f"ui_{domain}_dataset",
             target_col=resolved_target_arg,
+            target_cols=resolved_target_cols,
+            unsupervised_mode=is_unsup,
             timestamp_col=session.get("timestamp_col") or None,
             group_col=session.get("group_col") or None,
             domain=domain,
@@ -1291,6 +1430,8 @@ def render_agent_orchestrator_ui(df: pd.DataFrame, session: Any) -> None:
             llm_model=llm_model,
             api_key=api_key,
             simulate_bad_feature=simulate_bad_feature,
+            approved_cleaning_ids=session.get("approved_cleaning_ids"),
+            rejected_cleaning_ids=session.get("rejected_cleaning_ids"),
         )
 
         banner_placeholder.markdown(_render_execution_banner(initial_state, is_running=True), unsafe_allow_html=True)
