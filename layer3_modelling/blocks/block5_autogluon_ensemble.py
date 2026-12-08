@@ -27,31 +27,39 @@ except ImportError:
 
 def _encode_binary_target(y: pd.Series) -> Tuple[Optional[pd.Series], bool]:
     """Encode binary numeric/boolean/string targets cleanly to 0/1."""
-    if y is None or y.dropna().nunique() != 2:
+    if y is None:
         return None, False
 
     non_null = y.dropna()
-    uniq = non_null.unique()
+    if len(non_null) == 0:
+        return None, False
 
     # Check numeric/bool first
     num = pd.to_numeric(non_null, errors="coerce")
     if not pd.isna(num).any():
         sorted_vals = sorted(num.unique().tolist())
+        if len(sorted_vals) != 2:
+            return None, False
         mapping = {sorted_vals[0]: 0, sorted_vals[1]: 1}
         mapped = pd.to_numeric(y, errors="coerce").map(mapping)
         return mapped, True
 
-    # Boolean / string mapping (positive hints mapped to 1)
+    # Boolean / string mapping after whitespace & case normalization
+    norm_vals = non_null.astype(str).str.strip().str.lower()
+    norm_vals = norm_vals[norm_vals != ""]
+    str_vals = sorted(norm_vals.unique().tolist())
+    if len(str_vals) != 2:
+        return None, False
+
     pos_hints = {"1", "true", "yes", "y", "anomaly", "fraud", "fault", "positive", "1.0"}
-    str_vals = sorted(str(v).strip() for v in uniq)
-    if str_vals[1].lower() in pos_hints:
+    if str_vals[1] in pos_hints:
         pos_label, neg_label = str_vals[1], str_vals[0]
-    elif str_vals[0].lower() in pos_hints:
+    elif str_vals[0] in pos_hints:
         pos_label, neg_label = str_vals[0], str_vals[1]
     else:
         neg_label, pos_label = str_vals[0], str_vals[1]
 
-    mapped = y.astype(str).str.strip().map({neg_label: 0, pos_label: 1})
+    mapped = y.astype(str).str.strip().str.lower().map({neg_label: 0, pos_label: 1})
     return mapped, True
 
 

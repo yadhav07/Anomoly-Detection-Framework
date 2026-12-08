@@ -21,11 +21,21 @@ def _detect_task_type(y: Optional[pd.Series]) -> str:
     if y is None or len(y) == 0:
         return "unsupervised"
     non_null = y.dropna()
-    n_classes = int(non_null.nunique())
+    if len(non_null) == 0:
+        return "unsupervised"
+    if not pd.api.types.is_numeric_dtype(non_null) and not pd.api.types.is_bool_dtype(non_null):
+        cleaned = non_null.astype(str).str.strip().str.lower()
+        cleaned = cleaned[cleaned != ""]
+        n_classes = int(cleaned.nunique())
+        val_series = cleaned
+    else:
+        n_classes = int(non_null.nunique())
+        val_series = non_null.astype(str)
+
     if n_classes <= 1:
         return "unsupervised"
     if n_classes == 2:
-        _, counts = np.unique(non_null.astype(str), return_counts=True)
+        _, counts = np.unique(val_series, return_counts=True)
         min_c, max_c = counts.min(), counts.max()
         if min_c > 0 and max_c / min_c > 20 and min_c < 100:
             return "imbalanced_binary"

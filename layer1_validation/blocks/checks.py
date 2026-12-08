@@ -369,7 +369,7 @@ def run_deterministic_checks(
         dup_row_count = 0
     if dup_row_count > 0:
         dup_pct = round((dup_row_count / n_rows) * 100, 2)
-        sev = "warning" if dup_pct < 30 else "error"
+        sev = "warning"
         _add_finding(
             "duplicate_rows",
             "Duplicate Records Detected",
@@ -412,7 +412,7 @@ def run_deterministic_checks(
         if miss_cnt > 0:
             missing_cols_info[col] = miss_cnt
             miss_pct = round((miss_cnt / n_rows) * 100, 2)
-            sev = "error" if miss_pct >= 80 else "warning"
+            sev = "error" if (col in target_set and miss_pct >= 80) else "warning"
             strategy = "mode" if col in target_set else ("median" if pd.api.types.is_numeric_dtype(s) else "constant_unknown")
             _add_finding(
                 f"missing_{idx}_{col}",
@@ -837,7 +837,7 @@ def detect_fallback_roles(df: pd.DataFrame) -> Dict[str, Any]:
     preferred_targets = (
         "target", "anomaly", "is_anomaly", "anomaly_flag", "label",
         "fraud", "is_fraud", "fault", "disposition", "koi_disposition",
-        "outcome", "churn", "default", "diagnosis",
+        "outcome", "churn", "default", "diagnosis", "diabetic", "diabetes",
     )
     suggested_targets: List[Dict[str, Any]] = []
     non_targets: List[Dict[str, Any]] = []
@@ -858,14 +858,16 @@ def detect_fallback_roles(df: pd.DataFrame) -> Dict[str, Any]:
                         }
                     )
 
-    if not suggested_targets:
-        for idx, col in enumerate(df.columns):
+    if not suggested_targets and len(df.columns) > 0:
+        scan_order = [len(df.columns) - 1, *range(len(df.columns) - 1)]
+        for idx in scan_order:
+            col = df.columns[idx]
             s = df.iloc[:, idx]
             if is_id_like_column(col, s):
                 non_targets.append({"column": str(col), "reason_not_target": "Identifier column."})
                 continue
-            uniq = s.dropna().unique()
-            if len(uniq) == 2 and set(map(lambda x: str(x).strip().lower(), uniq)).issubset(_BINARY_TOKENS):
+            clean_vals = {str(x).strip().lower() for x in s.dropna().unique() if str(x).strip() != ""}
+            if len(clean_vals) == 2 and clean_vals.issubset(_BINARY_TOKENS):
                 suggested_targets.append(
                     {
                         "column": str(col),

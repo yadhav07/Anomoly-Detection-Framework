@@ -14,6 +14,7 @@ import json
 import os
 import re
 import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -185,7 +186,14 @@ class FeatureRegistryClient:
                     yaml.safe_dump(self._catalog, fh, sort_keys=False)
                 else:
                     json.dump(self._catalog, fh, indent=2, default=str)
-            os.replace(tmp_path, self.catalog_path)
+            for attempt in range(5):
+                try:
+                    os.replace(tmp_path, self.catalog_path)
+                    break
+                except PermissionError:
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.05)
         except Exception:
             if tmp_path.exists():
                 tmp_path.unlink(missing_ok=True)

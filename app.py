@@ -62,35 +62,211 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# Custom CSS
+# Custom Daylight Alabaster SaaS CSS (Clean Light Mode)
 st.markdown(
     """
 <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');
+
+    html, body, [class*="css"] {
+        font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif !important;
+        color: #0F172A;
+    }
+    code, pre, .stCode, .paf-mono {
+        font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace !important;
+    }
+
+    /* Hide loud Streamlit chrome while preserving sidebar toggle */
+    #MainMenu,
+    footer,
+    [data-testid="stDecoration"],
+    [data-testid="stToolbarActions"],
+    [data-testid="stStatusWidget"],
+    [data-testid="stAppDeployButton"],
+    .stAppDeployButton,
+    [data-testid="stHeaderActionElements"],
+    [data-testid="stMainMenu"] {
+        display: none !important;
+    }
+    header[data-testid="stHeader"] {
+        background: transparent !important;
+        height: 0 !important;
+        min-height: 0 !important;
+        overflow: visible !important;
+    }
+
+    /* Crisp light canvas & full-width container */
+    .stApp,
+    [data-testid="stAppViewContainer"] {
+        background-color: #F8FAFC !important;
+    }
+    section[data-testid="stMain"],
+    .stMain {
+        align-items: stretch !important;
+        width: 100% !important;
+        background-color: #F8FAFC !important;
+    }
+    section[data-testid="stMain"] > div,
+    [data-testid="stMainBlockContainer"],
+    .stMainBlockContainer,
     .block-container {
-        padding-top: 1.4rem;
-        padding-bottom: 2.2rem;
+        width: 100% !important;
+        max-width: 100% !important;
+        min-width: 0 !important;
+        padding: 1.0rem 2.2rem 2.5rem 2.2rem !important;
+        margin: 0 !important;
     }
-    .stSelectbox [data-baseweb="select"] > div {
-        min-height: 2.85rem;
+
+    /* Clean White Sidebar Rail */
+    section[data-testid="stSidebar"] {
+        background: #FFFFFF !important;
+        border-right: 1px solid #E2E8F0 !important;
+        width: 265px !important;
+        min-width: 250px !important;
     }
-    .stButton > button {
-        min-height: 2.85rem;
-        border-radius: 10px;
-        font-weight: 600;
+    section[data-testid="stSidebar"] > div {
+        padding-top: 1.05rem !important;
     }
-    [data-testid="stMetric"] {
-        border: 1px solid rgba(148, 163, 184, 0.32);
-        padding: 0.65rem 0.85rem;
-        border-radius: 10px;
-        background: rgba(248, 250, 252, 0.35);
+    section[data-testid="stSidebar"] hr {
+        border-color: #E2E8F0 !important;
+        margin: 0.85rem 0 !important;
     }
+
+    /* Convert sidebar radios into clean Light SaaS Nav Pills */
+    section[data-testid="stSidebar"] div[role="radiogroup"] {
+        gap: 4px !important;
+    }
+    section[data-testid="stSidebar"] div[role="radiogroup"] label {
+        width: 100% !important;
+        margin: 0 !important;
+        padding: 8px 11px !important;
+        border-radius: 8px !important;
+        border: 1px solid transparent !important;
+        background: transparent !important;
+        transition: background 0.14s ease, border-color 0.14s ease !important;
+        cursor: pointer !important;
+    }
+    section[data-testid="stSidebar"] div[role="radiogroup"] label:hover {
+        background: #F1F5F9 !important;
+        border-color: #E2E8F0 !important;
+    }
+    section[data-testid="stSidebar"] div[role="radiogroup"] label > div:first-child {
+        display: none !important;
+    }
+    section[data-testid="stSidebar"] div[role="radiogroup"] label p {
+        font-size: 0.83rem !important;
+        font-weight: 500 !important;
+        color: #475569 !important;
+        margin: 0 !important;
+    }
+    section[data-testid="stSidebar"] div[role="radiogroup"] label:has(input:checked) {
+        background: #EEF2FF !important;
+        border: 1px solid #C7D2FE !important;
+        box-shadow: inset 3px 0 0 #4F46E5 !important;
+    }
+    section[data-testid="stSidebar"] div[role="radiogroup"] label:has(input:checked) p {
+        color: #312E81 !important;
+        font-weight: 700 !important;
+    }
+
+    /* Light Segmented Pill Tabs (No red underline) */
     .stTabs [data-baseweb="tab-list"] {
-        gap: 6px;
+        gap: 4px !important;
+        flex-wrap: wrap !important;
+        background: #F1F5F9 !important;
+        border: 1px solid #E2E8F0 !important;
+        border-radius: 10px !important;
+        padding: 4px !important;
+        width: fit-content !important;
+        max-width: 100% !important;
+        border-bottom: none !important;
+    }
+    .stTabs [data-baseweb="tab-highlight"],
+    .stTabs [data-baseweb="tab-border"] {
+        display: none !important;
     }
     .stTabs [data-baseweb="tab"] {
-        border-radius: 8px 8px 0 0;
-        padding: 8px 14px;
-        font-weight: 600;
+        border-radius: 7px !important;
+        padding: 6px 14px !important;
+        font-size: 0.82rem !important;
+        font-weight: 600 !important;
+        color: #475569 !important;
+        background: transparent !important;
+        border: 1px solid transparent !important;
+        height: auto !important;
+        transition: all 0.14s ease !important;
+    }
+    .stTabs [data-baseweb="tab"]:hover {
+        color: #0F172A !important;
+        background: rgba(255, 255, 255, 0.7) !important;
+    }
+    .stTabs [data-baseweb="tab"][aria-selected="true"] {
+        background: #FFFFFF !important;
+        color: #0F172A !important;
+        border: 1px solid #E2E8F0 !important;
+        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08) !important;
+    }
+
+    /* Light Surfaces, Inputs & Buttons */
+    .stSelectbox [data-baseweb="select"] > div,
+    .stTextInput input {
+        min-height: 2.5rem !important;
+        border-radius: 8px !important;
+        background: #FFFFFF !important;
+        border-color: #CBD5E1 !important;
+        color: #0F172A !important;
+    }
+    .stButton > button {
+        min-height: 2.35rem !important;
+        padding: 0.35rem 0.65rem !important;
+        border-radius: 8px !important;
+        font-weight: 600 !important;
+        font-size: 0.78rem !important;
+        white-space: nowrap !important;
+        border: 1px solid #CBD5E1 !important;
+        background: #FFFFFF !important;
+        color: #0F172A !important;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04) !important;
+        transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease !important;
+    }
+    .stButton > button:hover {
+        background: #F1F5F9 !important;
+        border-color: #94A3B8 !important;
+        transform: translateY(-1px);
+    }
+    .stButton > button[kind="primary"] {
+        background: linear-gradient(135deg, #4F46E5 0%, #4338CA 100%) !important;
+        border-color: #4338CA !important;
+        color: #FFFFFF !important;
+        box-shadow: 0 4px 12px rgba(79, 70, 229, 0.24) !important;
+    }
+    .stButton > button[kind="primary"]:hover {
+        background: linear-gradient(135deg, #6366F1 0%, #4F46E5 100%) !important;
+        color: #FFFFFF !important;
+    }
+    [data-testid="stVerticalBlockBorderWrapper"] {
+        border-radius: 12px !important;
+        border-color: #E2E8F0 !important;
+        background: #FFFFFF !important;
+        box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04) !important;
+    }
+    [data-testid="stMetric"] {
+        border: 1px solid #E2E8F0 !important;
+        padding: 0.85rem 1rem !important;
+        border-radius: 12px !important;
+        background: #FFFFFF !important;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04) !important;
+    }
+    div[data-testid="stExpander"] {
+        border-radius: 12px !important;
+        border: 1px solid #E2E8F0 !important;
+        background: #FFFFFF !important;
+    }
+    [data-testid="stFileUploader"] section {
+        background: #F8FAFC !important;
+        border: 1px dashed #CBD5E1 !important;
+        border-radius: 10px !important;
+        padding: 10px !important;
     }
 </style>
 """,
@@ -377,6 +553,7 @@ def render_layer_1(df: pd.DataFrame, session: dict) -> dict:
                     api_key=l1_api_key,
                 )
             session["layer1_report"] = result
+            session["l1_manual_override_active"] = True
             session["target_col"] = result.get("target_col")
             session["target_cols"] = result.get("target_cols", [])
             session["unsupervised_mode"] = bool((result.get("target_configuration") or {}).get("unsupervised", False))
@@ -390,13 +567,14 @@ def render_layer_1(df: pd.DataFrame, session: dict) -> dict:
 
     l1_rep = session.get("layer1_report")
     if l1_rep:
-        st.success(
-            f"Validation Status: **{l1_rep.get('validation_status', 'PASS')}** | "
-            f"Config: **{(l1_rep.get('target_configuration') or {}).get('config_type', 'unsupervised')}** | "
-            f"Target type: `{l1_rep.get('detected_target_type', 'unknown')}` | "
-            f"Missing: `{l1_rep.get('data_profile', {}).get('missing_ratio', 0):.2%}`"
-        )
-        render_validation_report_details(df, l1_rep, key_prefix="standalone_l1")
+        if not agent_state or session.get("l1_manual_override_active"):
+            st.success(
+                f"Validation Status: **{l1_rep.get('validation_status', 'PASS')}** | "
+                f"Config: **{(l1_rep.get('target_configuration') or {}).get('config_type', 'unsupervised')}** | "
+                f"Target type: `{l1_rep.get('detected_target_type', 'unknown')}` | "
+                f"Missing: `{l1_rep.get('data_profile', {}).get('missing_ratio', 0):.2%}`"
+            )
+            render_validation_report_details(df, l1_rep, key_prefix="standalone_l1")
 
         recs = l1_rep.get("recommended_cleaning") or []
         if recs:
@@ -601,21 +779,87 @@ def render_layer_5(df: pd.DataFrame, session: dict) -> dict:
     return {"layer5_accessible": True}
 
 
+def _render_sidebar_dataset_card(df: pd.DataFrame, label: str) -> None:
+    """Render a crisp light-theme dataset summary badge inside the sidebar."""
+    n_num = int(df.select_dtypes(include="number").shape[1])
+    miss_pct = float(df.isna().sum().sum() / max(df.shape[0] * df.shape[1], 1) * 100.0)
+    card_html = (
+        '<div style="background:#F8FAFC;border:1px solid #E2E8F0;'
+        'border-left:3px solid #10B981;border-radius:9px;padding:9px 11px;margin:8px 0 12px 0;">'
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">'
+        f'<span style="font-size:0.79rem;font-weight:700;color:#0F172A;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">📊 {label}</span>'
+        '<span style="background:#ECFDF5;color:#047857;border:1px solid #A7F3D0;border-radius:999px;padding:1px 7px;font-size:0.62rem;font-weight:700;">READY</span>'
+        '</div>'
+        f'<div class="paf-mono" style="font-size:0.70rem;color:#475569;margin-top:4px;">'
+        f'{df.shape[0]:,} rows &middot; {df.shape[1]} cols &middot; {miss_pct:.1f}% NaN ({n_num} num)'
+        '</div></div>'
+    )
+    st.sidebar.markdown(card_html, unsafe_allow_html=True)
+
+
+def _render_sidebar_layer_pills() -> None:
+    """Render a compact 5-layer live completion indicator bar inside the sidebar."""
+    agent_state = st.session_state.get("agent_final_state") or {}
+    statuses = agent_state.get("node_statuses") or {}
+    lc = st.session_state.get("layer_complete") or {}
+    checks = [
+        ("L1", "layer1_validation", "layer1"),
+        ("L2", "layer2_analysis", "layer2"),
+        ("L3", "layer3_modelling", "layer3"),
+        ("L4", "layer4_reporting", "layer4"),
+        ("L5", "layer5_versioning", "layer5"),
+    ]
+    pills = []
+    for short_lbl, node_k, lc_k in checks:
+        st_v = statuses.get(node_k)
+        if st_v == "passed" or (not statuses and lc.get(lc_k)):
+            bg, bd, fg, icon = "#ECFDF5", "#A7F3D0", "#047857", "✓"
+        elif st_v == "warning":
+            bg, bd, fg, icon = "#FFFBEB", "#FDE68A", "#B45309", "!"
+        elif st_v == "failed":
+            bg, bd, fg, icon = "#FEF2F2", "#FECACA", "#B91C1C", "✕"
+        else:
+            bg, bd, fg, icon = "#F1F5F9", "#E2E8F0", "#64748B", "•"
+        pills.append(
+            f'<span style="background:{bg};border:1px solid {bd};color:{fg};'
+            f'border-radius:6px;padding:3px 8px;font-size:0.68rem;font-weight:700;">{icon} {short_lbl}</span>'
+        )
+    st.sidebar.markdown(
+        '<div style="font-size:0.66rem;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#64748B;margin:10px 0 5px 0;">PIPELINE HEALTH</div>'
+        '<div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:10px;">' + "".join(pills) + "</div>",
+        unsafe_allow_html=True,
+    )
+
+
 def render_sidebar() -> dict:
-    """Render the sidebar with layer selection and data input."""
-    st.sidebar.title("🛡️ Anomaly Agentic AI Framework")
-    
+    """Render the light sidebar data & workspace rail."""
+    st.sidebar.markdown(
+        '<div style="display:flex;align-items:center;justify-content:space-between;padding:0 2px 10px 2px;border-bottom:1px solid #E2E8F0;margin-bottom:10px;">'
+        '<div>'
+        '<div style="font-size:1.02rem;font-weight:800;color:#0F172A;letter-spacing:-0.02em;">🛡️ SentinelFlow AI</div>'
+        '<div style="font-size:0.71rem;color:#64748B;">Autonomous Analytics Studio</div>'
+        '</div>'
+        '<span style="background:#EEF2FF;border:1px solid #C7D2FE;color:#4338CA;border-radius:6px;padding:2px 7px;font-size:0.64rem;font-weight:700;">STUDIO</span>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+
     # Data input section
-    st.sidebar.header("📁 Data Input")
+    st.sidebar.markdown(
+        '<div style="font-size:0.66rem;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#64748B;margin-bottom:6px;">DATA SOURCE</div>',
+        unsafe_allow_html=True,
+    )
     data_source = st.sidebar.radio(
         "Select data source",
         ["Built-in Synthetic Anomaly Dataset", "Upload File (CSV / Excel / Parquet)"],
+        label_visibility="collapsed",
     )
 
     df = None
+    active_name = "Synthetic Benchmark"
     if data_source == "Built-in Synthetic Anomaly Dataset":
         df = load_synthetic_dataset()
-        st.sidebar.success(f"Loaded synthetic dataset: {df.shape[0]} rows, {df.shape[1]} columns")
+        _render_sidebar_dataset_card(df, active_name)
     else:
         uploaded_file = st.sidebar.file_uploader(
             "Choose CSV, Excel (.xls/.xlsx), or Parquet",
@@ -624,12 +868,11 @@ def render_sidebar() -> dict:
         if uploaded_file is not None:
             df = upload_dataset_file(uploaded_file)
             if df is not None:
-                st.sidebar.success(f"Loaded {uploaded_file.name}: {df.shape[0]} rows, {df.shape[1]} columns")
+                active_name = str(uploaded_file.name)
+                _render_sidebar_dataset_card(df, active_name)
             else:
                 st.sidebar.error("Could not parse any rows/columns from the uploaded file.")
-    
-    # Layer selection
-    st.sidebar.header("🧭 Framework Layers")
+
     layer_options = [
         "🤖 Autonomous Agent (All 5 Layers)",
         "Layer 1: Validation",
@@ -638,22 +881,34 @@ def render_sidebar() -> dict:
         "Layer 4: Reporting",
         "Layer 5: Versioning",
     ]
-    current_layer = st.session_state.get("selected_layer", "🤖 Autonomous Agent (All 5 Layers)")
-    if current_layer not in layer_options:
-        current_layer = "🤖 Autonomous Agent (All 5 Layers)"
-    default_index = layer_options.index(current_layer)
+    if "sidebar_layer_radio" not in st.session_state or st.session_state["sidebar_layer_radio"] not in layer_options:
+        st.session_state["sidebar_layer_radio"] = st.session_state.get("selected_layer", layer_options[0])
+        if st.session_state["sidebar_layer_radio"] not in layer_options:
+            st.session_state["sidebar_layer_radio"] = layer_options[0]
+
+    pending_nav = st.session_state.pop("_pending_layer_nav", None)
+    if pending_nav in layer_options:
+        st.session_state["sidebar_layer_radio"] = pending_nav
+        st.session_state["selected_layer"] = pending_nav
+
+    # Layer selection
+    st.sidebar.markdown(
+        '<div style="font-size:0.66rem;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#64748B;margin:10px 0 6px 0;">WORKSPACE</div>',
+        unsafe_allow_html=True,
+    )
 
     selected_layer = st.sidebar.radio(
         "Select a layer",
         options=layer_options,
-        index=default_index,
         key="sidebar_layer_radio",
+        label_visibility="collapsed",
     )
     st.session_state["selected_layer"] = selected_layer
-    if st.session_state.get("agent_final_state"):
-        st.sidebar.caption("✅ Agent run ready — click any Layer above to inspect.")
+    st.session_state["_active_dataset_name"] = active_name if df is not None else "No Dataset"
+    _render_sidebar_layer_pills()
 
-    if st.sidebar.button("🔄 Reset Session / New Run", key="sidebar_reset_btn"):
+    st.sidebar.divider()
+    if st.sidebar.button("🔄 Reset Session / New Run", key="sidebar_reset_btn", width="stretch"):
         for k in (
             "agent_final_state",
             "agent_tab_l2_last_result",
@@ -681,6 +936,83 @@ def render_sidebar() -> dict:
         "df": df,
         "selected_layer": selected_layer,
     }
+
+
+def _render_top_navbar(selected_layer: str, df: pd.DataFrame | None, placeholder: Any = None) -> None:
+    """Render a crisp white top breadcrumb & status header bar."""
+    agent_state = st.session_state.get("agent_final_state") or {}
+    ds_name = st.session_state.get("_active_dataset_name") or "No Dataset"
+    shape_txt = f"{df.shape[0]:,} × {df.shape[1]}" if df is not None else "Awaiting Data"
+    if agent_state:
+        decs = agent_state.get("agent_decisions") or []
+        ms = sum(float(d.get("duration_ms", 0.0)) for d in decs)
+        status_pill = (
+            f'<span style="background:#ECFDF5;border:1px solid #A7F3D0;color:#047857;'
+            f'border-radius:999px;padding:3px 11px;font-size:0.72rem;font-weight:700;">● Pipeline Complete · {ms/1000:.1f}s</span>'
+        )
+    else:
+        status_pill = (
+            '<span style="background:#F1F5F9;border:1px solid #E2E8F0;color:#475569;'
+            'border-radius:999px;padding:3px 11px;font-size:0.72rem;font-weight:600;">○ Ready to Run</span>'
+        )
+
+    nav_html = (
+        f'<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;'
+        f'padding:11px 16px;margin-bottom:10px;background:#FFFFFF;border:1px solid #E2E8F0;'
+        f'border-radius:12px;box-shadow:0 1px 2px rgba(15,23,42,0.04);">'
+        f'<div style="display:flex;align-items:center;gap:8px;font-size:0.86rem;">'
+        f'<span style="color:#64748B;font-weight:600;">SentinelFlow Studio</span>'
+        f'<span style="color:#CBD5E1;">/</span>'
+        f'<span style="color:#0F172A;font-weight:700;">{selected_layer}</span>'
+        f'</div>'
+        f'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">'
+        f'<span class="paf-mono" style="background:#F8FAFC;border:1px solid #E2E8F0;color:#334155;'
+        f'border-radius:999px;padding:3px 11px;font-size:0.72rem;">{ds_name} · {shape_txt}</span>'
+        f'{status_pill}'
+        f'</div></div>'
+    )
+    target = placeholder if placeholder is not None else st
+    target.markdown(nav_html, unsafe_allow_html=True)
+
+
+def _render_top_stage_bar(selected_layer: str) -> None:
+    """Render a horizontal 6-stage top navigation bar synced cleanly with the sidebar."""
+    agent_state = st.session_state.get("agent_final_state") or {}
+    statuses = agent_state.get("node_statuses") or {}
+    lc = st.session_state.get("layer_complete") or {}
+
+    def _badge(node_k: str | None, lc_k: str | None) -> str:
+        if node_k is None:
+            return "🚀"
+        st_v = statuses.get(node_k)
+        if st_v == "passed" or (not statuses and lc_k and lc.get(lc_k)):
+            return "✓"
+        if st_v == "warning":
+            return "!"
+        if st_v == "failed":
+            return "✕"
+        return "•"
+
+    nav_specs = [
+        ("🤖 Autonomous Agent (All 5 Layers)", "Overview", "top_nav_overview"),
+        ("Layer 1: Validation", f"{_badge('layer1_validation', 'layer1')} L1 Data", "top_nav_l1"),
+        ("Layer 2: Analysis", f"{_badge('layer2_analysis', 'layer2')} L2 EDA", "top_nav_l2"),
+        ("Layer 3: Modelling", f"{_badge('layer3_modelling', 'layer3')} L3 Arena", "top_nav_l3"),
+        ("Layer 4: Reporting", f"{_badge('layer4_reporting', 'layer4')} L4 Brief", "top_nav_l4"),
+        ("Layer 5: Versioning", f"{_badge('layer5_versioning', 'layer5')} L5 Drift", "top_nav_l5"),
+    ]
+    cols = st.columns(len(nav_specs))
+    for col, (opt_val, btn_label, btn_key) in zip(cols, nav_specs):
+        is_active = selected_layer == opt_val
+        if col.button(
+            btn_label,
+            key=btn_key,
+            type="primary" if is_active else "secondary",
+            width="stretch",
+        ):
+            if not is_active:
+                st.session_state["_pending_layer_nav"] = opt_val
+                st.rerun()
 
 
 def main():
@@ -720,11 +1052,46 @@ def main():
     # Ensure session state has necessary keys
     if "layer_complete" not in st.session_state:
         st.session_state["layer_complete"] = {}
+
+    navbar_placeholder = st.empty()
+    st.session_state["_navbar_placeholder"] = navbar_placeholder
+    st.session_state["_render_top_navbar_fn"] = _render_top_navbar
+    _render_top_navbar(selected_layer, df, navbar_placeholder)
     
     # Render the selected layer
     if df is None:
-        st.info("👈 Please select a data source from the sidebar to begin.")
+        st.markdown(
+            '<div style="background:linear-gradient(135deg,#FFFFFF 0%,#EEF2FF 100%);'
+            'border:1px solid #E2E8F0;border-radius:16px;padding:28px 30px;margin-bottom:16px;'
+            'box-shadow:0 2px 6px rgba(15,23,42,0.04);">'
+            '<div style="display:inline-block;background:#EEF2FF;border:1px solid #C7D2FE;'
+            'color:#4338CA;border-radius:999px;padding:3px 11px;font-size:0.72rem;font-weight:700;margin-bottom:10px;">AUTONOMOUS 5-LAYER ML STUDIO</div>'
+            '<h2 style="margin:0 0 8px 0;color:#0F172A;font-weight:800;letter-spacing:-0.02em;">Upload a Dataset to Launch SentinelFlow AI</h2>'
+            '<p style="color:#475569;margin:0;font-size:0.93rem;max-width:760px;line-height:1.55;">'
+            'Select the <b>Built-in Synthetic Dataset</b> or drop any <b>CSV, Excel (.xls/.xlsx), or Parquet</b> file in the left sidebar. '
+            'The autonomous agent validates schemas, engineers &amp; verifies features, compares models dynamically, and builds drift-ready reports.'
+            '</p></div>'
+            '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px;">'
+            '<div style="background:#FFFFFF;border:1px solid #E2E8F0;border-radius:12px;padding:18px;box-shadow:0 1px 3px rgba(15,23,42,0.04);">'
+            '<div style="font-size:0.72rem;font-weight:700;color:#4F46E5;margin-bottom:6px;">01 · VALIDATION &amp; TARGET AI</div>'
+            '<div style="font-size:0.95rem;font-weight:700;color:#0F172A;margin-bottom:4px;">Smart Schema &amp; Cleaning</div>'
+            '<div style="font-size:0.81rem;color:#64748B;line-height:1.45;">Detects univariate, multi-target or unsupervised problems and explains quality findings in plain language.</div>'
+            '</div>'
+            '<div style="background:#FFFFFF;border:1px solid #E2E8F0;border-radius:12px;padding:18px;box-shadow:0 1px 3px rgba(15,23,42,0.04);">'
+            '<div style="font-size:0.72rem;font-weight:700;color:#059669;margin-bottom:6px;">02 · EDA &amp; SELF-REPAIR GATE</div>'
+            '<div style="font-size:0.95rem;font-weight:700;color:#0F172A;margin-bottom:4px;">PandasAI + Leak Verification</div>'
+            '<div style="font-size:0.81rem;color:#64748B;line-height:1.45;">Interactive natural-language EDA chat alongside an automatic leakage, Inf, and duplicate feature repair gate.</div>'
+            '</div>'
+            '<div style="background:#FFFFFF;border:1px solid #E2E8F0;border-radius:12px;padding:18px;box-shadow:0 1px 3px rgba(15,23,42,0.04);">'
+            '<div style="font-size:0.72rem;font-weight:700;color:#0284C7;margin-bottom:6px;">03 · ARENA &amp; DRIFT MLOPS</div>'
+            '<div style="font-size:0.95rem;font-weight:700;color:#0F172A;margin-bottom:4px;">Model Leaderboard &amp; PSI</div>'
+            '<div style="font-size:0.81rem;color:#64748B;line-height:1.45;">Compares models dynamically via CV, exports scored anomalies &amp; HTML reports, and tracks MLflow &amp; KS/PSI drift.</div>'
+            '</div></div>',
+            unsafe_allow_html=True,
+        )
         st.stop()
+
+    _render_top_stage_bar(selected_layer)
     
     # Render the selected layer
     if selected_layer == "🤖 Autonomous Agent (All 5 Layers)":

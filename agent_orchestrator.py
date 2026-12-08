@@ -211,6 +211,8 @@ def _detect_roles(
             "churn",
             "default",
             "diagnosis",
+            "diabetic",
+            "diabetes",
         )
         for preferred in preferred_targets:
             for col in df.columns:
@@ -247,12 +249,13 @@ def _detect_roles(
         "malignant",
         "benign",
     }
-    if resolved_target is None and target_col != "__UNSUPERVISED__":
-        for col in df.columns:
+    if resolved_target is None and target_col != "__UNSUPERVISED__" and len(df.columns) > 0:
+        scan_cols = [df.columns[-1], *df.columns[:-1]]
+        for col in scan_cols:
             if _is_id_column(col):
                 continue
-            uniq = df[col].dropna().unique()
-            if len(uniq) == 2 and set(map(lambda x: str(x).strip().lower(), uniq)).issubset(binary_tokens):
+            clean_vals = {str(x).strip().lower() for x in df[col].dropna().unique() if str(x).strip() != ""}
+            if len(clean_vals) == 2 and clean_vals.issubset(binary_tokens):
                 resolved_target = col
                 break
 
@@ -1160,35 +1163,50 @@ class AgentOrchestrator:
         }
 
     def _auto_remediate_node(self, state: PipelineState) -> dict[str, Any]:
-        """Autonomously sanitize +/-inf and missing values when Layer 1 issues warnings."""
+        """Autonomously sanitize +/-inf, whitespace, and missing feature values when Layer 1 warns."""
         t0 = time.perf_counter()
         run_id = state["run_id"]
         df = state["df_validated"].copy()
+        target_set = {state.get("target_col"), *(state.get("target_cols") or [])}
         notes: list[str] = []
 
         inf_fixed = 0
         nan_fixed = 0
+        ws_trimmed = 0
         for col in df.select_dtypes(include=[np.number]).columns:
             inf_mask = np.isinf(df[col].to_numpy(dtype=float))
             if inf_mask.any():
                 inf_fixed += int(inf_mask.sum())
                 df[col] = df[col].replace([np.inf, -np.inf], np.nan)
-            if df[col].isna().any():
+            if col not in target_set and df[col].isna().any():
                 n_na = int(df[col].isna().sum())
                 nan_fixed += n_na
                 med = df[col].median()
                 df[col] = df[col].fillna(0.0 if pd.isna(med) else med)
 
         for col in df.select_dtypes(exclude=[np.number]).columns:
-            if not pd.api.types.is_datetime64_any_dtype(df[col]) and df[col].isna().any():
+            if pd.api.types.is_datetime64_any_dtype(df[col]):
+                continue
+            non_na = df[col].notna()
+            if non_na.any():
+                raw_s = df.loc[non_na, col].astype(str)
+                stripped_s = raw_s.str.strip()
+                changed = int((raw_s != stripped_s).sum())
+                if changed:
+                    ws_trimmed += changed
+                    df.loc[non_na, col] = stripped_s
+                    df.loc[non_na & (df[col] == ""), col] = np.nan
+            if col not in target_set and df[col].isna().any():
                 n_na = int(df[col].isna().sum())
                 nan_fixed += n_na
                 df[col] = df[col].fillna("unknown")
 
         if inf_fixed:
             notes.append(f"Replaced {inf_fixed} infinite value(s)")
+        if ws_trimmed:
+            notes.append(f"Trimmed whitespace in {ws_trimmed} cell(s)")
         if nan_fixed:
-            notes.append(f"Imputed {nan_fixed} missing value(s)")
+            notes.append(f"Imputed {nan_fixed} missing feature value(s)")
         if not notes:
             notes.append("Verified schema warnings; dataset preserved safely")
 
