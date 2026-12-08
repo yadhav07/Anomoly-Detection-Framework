@@ -1287,7 +1287,7 @@ def render_agent_layer_1(df: pd.DataFrame, state: dict[str, Any]) -> None:
             st.dataframe(pd.DataFrame(schema_rows), width="stretch", hide_index=True)
 
 
-def render_agent_layer_2(df: pd.DataFrame, state: dict[str, Any]) -> None:
+def render_agent_layer_2(df: pd.DataFrame, state: dict[str, Any], show_copilot: bool = True) -> None:
     """Render clean Layer 2: EDA, Verification Gate & PandasAI Copilot from an Agent run."""
     _inject_agent_ui_css()
     planned = state.get("planned_features") or []
@@ -1310,14 +1310,15 @@ def render_agent_layer_2(df: pd.DataFrame, state: dict[str, Any]) -> None:
     tab_chat, tab_eda = st.tabs(["💬 PandasAI Chat & Feature Gate", "📈 Statistical Profiles & Charts"])
 
     with tab_chat:
-        render_eda_copilot_panel(
-            df=state.get("df_engineered") if state.get("df_engineered") is not None else df,
-            target_col=state.get("target_col"),
-            agent_mode=str(state.get("agent_mode", "rule_based")),
-            llm_model=state.get("llm_model"),
-            api_key=state.get("api_key"),
-            key_prefix="agent_tab_l2",
-        )
+        if show_copilot:
+            render_eda_copilot_panel(
+                df=state.get("df_engineered") if state.get("df_engineered") is not None else df,
+                target_col=state.get("target_col"),
+                agent_mode=str(state.get("agent_mode", "rule_based")),
+                llm_model=state.get("llm_model"),
+                api_key=state.get("api_key"),
+                key_prefix="agent_tab_l2",
+            )
         col_fp, col_vg = st.columns(2)
         with col_fp:
             with st.container(border=True):
@@ -2000,6 +2001,9 @@ def render_agent_orchestrator_ui(df: pd.DataFrame, session: Any) -> None:
             st.error("Pipeline halted cleanly at Layer 1 Validation Gate.")
         else:
             st.success("✅ Autonomous 5-Layer Agent completed all layers!")
+        # Rerun so the sidebar PIPELINE HEALTH pills and stage bar reflect the
+        # just-finished run instead of staying on their pre-run "pending" state.
+        st.rerun()
     else:
         existing = session.get("agent_final_state")
         if existing:

@@ -1102,12 +1102,38 @@ class AgentOrchestrator:
             for i in range(df_working.shape[1])
         )
 
-        if not is_valid:
+        # Errors that the Auto-Remediate node can safely repair (e.g. +/-inf) must not
+        # hard-stop the pipeline. Only unrecoverable errors (empty data, duplicate
+        # headers, implausible negative values, etc.) should halt execution.
+        findings = report.get("validation_findings") or []
+        recommended = report.get("recommended_cleaning") or []
+        remediable_columns: set[str] = set()
+        for rec in recommended:
+            if str(rec.get("action_type")) in {"replace_inf", "impute_missing", "trim_whitespace"}:
+                remediable_columns.update(str(c) for c in (rec.get("target_columns") or []))
+
+        def _is_recoverable_error(finding: dict[str, Any]) -> bool:
+            if finding.get("category") != "invalid_values":
+                return False
+            cols = [str(c) for c in (finding.get("affected_columns") or [])]
+            return bool(cols) and all(c in remediable_columns for c in cols)
+
+        if findings:
+            blocking_findings = [
+                f for f in findings
+                if f.get("severity") == "error" and not _is_recoverable_error(f)
+            ]
+            has_blocking_errors = len(blocking_findings) > 0
+        else:
+            # Legacy/defensive fallback when detailed findings are unavailable.
+            has_blocking_errors = bool(errors) and not remediable_columns
+
+        if has_blocking_errors:
             v_status = "FAIL"
             statuses["layer1_validation"] = "failed"
             statuses["auto_remediate"] = "skipped"
             stopped = True
-        elif warnings or has_inf_or_missing:
+        elif errors or warnings or has_inf_or_missing:
             v_status = "WARNING"
             statuses["layer1_validation"] = "warning"
             statuses["auto_remediate"] = "running"

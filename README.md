@@ -12,7 +12,7 @@ Upload any `.csv` or `.parquet` dataset (labeled, unlabeled, dirty with `NaN`/`i
 - **Hybrid `AgentBrain`:** Supports **Deterministic Rule Agent** (100% offline & free, zero API key required), **Google Gemini LLM** (`gemini-2.5-flash` via Google AI Studio free tier), and **Local Ollama** (`llama3.2`).
 - **Conditional Gates & Self-Repair Cycles:**
   - `planner` (DKB policy + schema role mapping + MD5 + PII masking) → `layer1_validation`
-  - Automatic routing to `auto_remediate` when `NaN`/`inf` or schema warnings are detected (or safe halt on `FAIL`)
+  - Automatic routing to `auto_remediate` when `NaN`/`inf` or **recoverable** schema errors are detected. Only **unrecoverable** errors (empty data, duplicate column headers, implausible negative domain values, etc.) trigger a safe halt — auto-fixable `inf`/missing findings are downgraded to `WARNING` and repaired so the pipeline continues through Layers 2–5.
   - `layer2_analysis` → `feature_gate` ⇄ `repair_features` loopback cycle to catch and drop leaked, infinite, constant, or duplicate engineered features
   - `layer3_modelling` → `layer4_reporting` → `layer5_versioning`
 
@@ -20,6 +20,7 @@ Upload any `.csv` or `.parquet` dataset (labeled, unlabeled, dirty with `NaN`/`i
 - **Live Telemetry & Animated Pipeline Cards:** Real-time execution progress banner and a balanced 9-node animated stage card grid (`Supervisor`, `Layer 1`, `Auto-Clean`, `Layer 2`, `Verify Gate`, `Self-Repair`, `Layer 3`, `Layer 4`, `Layer 5`) with per-node latency badges.
 - **Full-Width Workflow Flowchart & Live Latency Chart:** Large 2-row Graphviz DAG (`build_pipeline_graphviz`) paired with a live Plotly execution latency bar chart and scrollable styled decision timeline.
 - **Zero-JSON Clean Explorer Tabs:** Structured tables and interactive Plotly charts across Layers 1–5, PII-masked dataset preview, dataset auto-reset on upload switch, and **Scored Dataset `.csv` Download**.
+- **Sequential Manual Workflow:** Each manual layer renders a **➡️ Move to next layer** button (Layers 1→5) and persists its results in session state, so tables/charts/leaderboards survive layer switches and reruns instead of resetting or disappearing.
 
 ### 3. Layer-by-Layer Architecture
 
@@ -42,6 +43,18 @@ Upload any `.csv` or `.parquet` dataset (labeled, unlabeled, dirty with `NaN`/`i
   - **Structured Logging:** JSON logs (`layer5.jsonl`) with agent context and execution timers.
   - **Checkpoints & Feature Registry:** Atomic Parquet/joblib stage checkpoints with crash-resume and YAML feature store catalog with serving replay.
   - **MLflow & Drift Detection:** Local SQLite experiment tracking, CV mean/std logging, KS / Chi-Square / PSI tests, Evidently AI HTML drift reports, and Drift Action Advisor.
+
+---
+
+## Reliability & Recent Fixes
+
+The 5-layer pipeline is hardened for real, messy uploads and for the manual UI flow:
+
+- **Auto-remediable data no longer kills the pipeline.** Datasets containing `NaN` or `±inf` values now flow through `auto_remediate` and continue to Layers 2–5 instead of hard-halting at the Layer 1 gate. Genuinely unrecoverable errors still halt safely with an audit log.
+- **Manual layers render their stored results.** Running Layer 2 (EDA) or Layer 3 (Modelling) manually now immediately displays the metric tiles, statistical profiles, Model Arena leaderboard, and scored-dataset export, and those results persist when you switch layers and come back.
+- **Guided 1→5 navigation.** Manual Layers 1–4 each expose a **➡️ Move to next layer** button so the sequential workflow is one click per step.
+- **No stale state on dataset change.** Switching between the built-in dataset and an uploaded file clears all per-dataset results and the sidebar **PIPELINE HEALTH** bar before rendering, so previous runs never leak into a new dataset.
+- **Health bar reflects finished runs.** The sidebar pills update as soon as an autonomous run ends (`Auto-Clean`, `L1`–`L5` statuses), instead of waiting for the next interaction.
 
 ---
 
@@ -116,6 +129,7 @@ Predictive-Analysis-Framework/
    - Choose the **Built-in Synthetic Anomaly Dataset** or upload your own `.csv` / `.parquet` file in the sidebar.
    - Select **Deterministic Rule Agent (Instant)** (works offline with zero API key), **Local LLM (Ollama)**, or **Google Gemini LLM** (free API key from Google AI Studio: `https://aistudio.google.com/apikey`).
    - Click **🤖 Run Autonomous 5-Layer Agent**.
+   - Or run layers manually in the workspace and step through them with the **➡️ Move to next layer** buttons (Layers 1→5).
 3. **Run Layer 5 Unit Tests:**
    ```powershell
    pytest layer5_versioning/tests/test_layer5.py -v

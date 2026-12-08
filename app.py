@@ -655,14 +655,21 @@ def render_layer_2(df: pd.DataFrame, session: dict) -> dict:
     agent_state = session.get("agent_final_state")
     if agent_state:
         render_agent_layer_2(df, agent_state)
-    else:
-        if session["layer_complete"].get("layer2") and session.get("eda_report"):
-            profile = session["eda_report"].get("profile", {})
-            c1, c2, c3 = st.columns(3)
-            c1.metric("Rows", profile.get("row_count", 0))
-            c2.metric("Columns", profile.get("column_count", 0))
-            c3.metric("Memory (MB)", profile.get("memory_usage_mb", 0))
 
+    if not agent_state and session.get("eda_report"):
+        # Render persisted manual EDA results so they survive reruns / layer switches.
+        render_agent_layer_2(
+            df,
+            {
+                "eda_report": session["eda_report"],
+                "target_col": session.get("target_col"),
+                "df_engineered": session.get("df_engineered"),
+            },
+            show_copilot=False,
+        )
+        st.divider()
+
+    if not agent_state:
         with st.expander("⚙️ Run Manual Analysis", expanded=True):
             target_col = st.text_input("Target column", value=session.get("target_col") or "")
             if st.button("Run Analysis", key="run_layer2_btn"):
@@ -673,6 +680,7 @@ def render_layer_2(df: pd.DataFrame, session: dict) -> dict:
                 session["target_col"] = target_col
                 save_session_state()
                 st.success("Analysis complete!")
+                st.rerun()
 
         st.divider()
         render_eda_copilot_panel(
@@ -720,6 +728,27 @@ def render_layer_3(df: pd.DataFrame, session: dict) -> dict:
             session["target_col"] = target_col
             save_session_state()
             st.success(f"Completed! Champion: {result.get('champion_model', 'N/A')} | Anomalies: {result.get('anomaly_count', 0)}")
+
+    pipeline_res = session.get("pipeline_result")
+    has_modelling_output = bool(
+        isinstance(pipeline_res, dict)
+        and (
+            pipeline_res.get("champion_model")
+            or pipeline_res.get("leaderboard")
+            or pipeline_res.get("evaluation_metrics")
+            or pipeline_res.get("task_type")
+        )
+    )
+    if not agent_state and has_modelling_output:
+        st.divider()
+        render_agent_layer_3(
+            df,
+            {
+                "pipeline_result": pipeline_res,
+                "target_col": session.get("target_col"),
+                "threshold": session.get("threshold", 0.5),
+            },
+        )
 
     return {"target_col": session.get("target_col")}
 
@@ -877,6 +906,16 @@ def render_sidebar() -> dict:
             else:
                 st.sidebar.error("Could not parse any rows/columns from the uploaded file.")
 
+    # Detect dataset changes here (before the health pills render) so switching
+    # sources/uploads immediately clears stale results instead of showing old
+    # per-layer output and a misleading "all layers complete" health bar.
+    if df is not None:
+        sig = f"{data_source}|{active_name}|{df.shape}|{'|'.join(map(str, df.columns))}"
+        prev_sig = st.session_state.get("_dataset_sig")
+        if prev_sig is not None and prev_sig != sig:
+            _reset_dataset_session_state()
+        st.session_state["_dataset_sig"] = sig
+
     layer_options = [
         "🤖 Autonomous Agent (All 5 Layers)",
         "Layer 1: Validation",
@@ -1000,6 +1039,19 @@ def _render_top_stage_bar(selected_layer: str) -> None:
                 st.rerun()
 
 
+def _render_next_layer_button(next_label: str, key: str, ready: bool = True) -> None:
+    """Render a sequential 'move to next layer' button for the manual 5-layer flow."""
+    st.divider()
+    col_a, col_b = st.columns([1.6, 2.4])
+    with col_a:
+        if st.button(f"➡️ Move to next layer: {next_label}", key=key, type="primary", width="stretch"):
+            st.session_state["_pending_layer_nav"] = next_label
+            st.rerun()
+    with col_b:
+        if not ready:
+            st.caption("Tip: run this layer first so the next layer has results to consume.")
+
+
 def _reset_dataset_session_state() -> None:
     """Clear all dataset-specific pipeline results and column selections cleanly."""
     for k in (
@@ -1038,13 +1090,9 @@ def main():
     df = sidebar_data["df"]
     selected_layer = sidebar_data["selected_layer"]
     
-    # Store input data in session and auto-reset stale results when dataset changes
+    # Store input data in session (dataset-change resets now happen in render_sidebar,
+    # before the health pills / layer content render).
     if df is not None:
-        sig = f"{sidebar_data['data_source']}|{df.shape}|{'|'.join(map(str, df.columns))}"
-        prev_sig = st.session_state.get("_dataset_sig")
-        if prev_sig is not None and prev_sig != sig:
-            _reset_dataset_session_state()
-        st.session_state["_dataset_sig"] = sig
         st.session_state.df_input = df
         st.session_state.df_raw = df
 
@@ -1110,15 +1158,35 @@ def main():
     
     elif selected_layer == "Layer 1: Validation":
         render_layer_1(df, st.session_state)
+        _render_next_layer_button(
+            "Layer 2: Analysis",
+            "next_layer_from_l1",
+            ready=bool(st.session_state.get("layer1_report")),
+        )
     
     elif selected_layer == "Layer 2: Analysis":
         render_layer_2(df, st.session_state)
+        _render_next_layer_button(
+            "Layer 3: Modelling",
+            "next_layer_from_l2",
+            ready=bool(st.session_state.get("eda_report")),
+        )
     
     elif selected_layer == "Layer 3: Modelling":
         render_layer_3(df, st.session_state)
+        _render_next_layer_button(
+            "Layer 4: Reporting",
+            "next_layer_from_l3",
+            ready=bool(st.session_state.get("pipeline_result")),
+        )
     
     elif selected_layer == "Layer 4: Reporting":
         render_layer_4(df, st.session_state)
+        _render_next_layer_button(
+            "Layer 5: Versioning",
+            "next_layer_from_l4",
+            ready=bool(st.session_state["layer_complete"].get("layer4")),
+        )
     
     elif selected_layer == "Layer 5: Versioning":
         render_layer_5(df, st.session_state)
