@@ -853,7 +853,7 @@ def detect_fallback_roles(df: pd.DataFrame) -> Dict[str, Any]:
                             "task_type": infer_column_task_type(s),
                             "confidence": "high",
                             "suitability_reason": (
-                                f"Deterministic fallback match: column name '{col}' matches standard anomaly/target naming and has {s.dropna().nunique()} distinct values."
+                                f"Column name '{col}' matches standard anomaly/target naming ({s.dropna().nunique()} distinct values)."
                             ),
                         }
                     )
@@ -874,7 +874,7 @@ def detect_fallback_roles(df: pd.DataFrame) -> Dict[str, Any]:
                         "task_type": "binary",
                         "confidence": "medium",
                         "suitability_reason": (
-                            f"Deterministic fallback match: binary column '{col}' contains standard class/flag tokens."
+                            f"Binary column '{col}' contains standard class/flag tokens."
                         ),
                     }
                 )

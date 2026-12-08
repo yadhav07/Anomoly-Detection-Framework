@@ -1093,17 +1093,8 @@ def render_validation_report_details(
     _inject_agent_ui_css()
 
     llm_st = v_rep.get("llm_status") or {}
-    if llm_st:
-        if llm_st.get("llm_used"):
-            st.success(
-                f"🤖 **LLM Validation Active** (`{llm_st.get('provider')}` / `{llm_st.get('model')}`) — "
-                f"{llm_st.get('status_message', 'LLM reasoning applied.')}"
-            )
-        else:
-            st.warning(
-                f"⚡ **Deterministic Fallback Mode** (`{llm_st.get('provider', 'rule_based')}`) — "
-                f"{llm_st.get('status_message', 'LLM unavailable; Python-only checks executed.')}"
-            )
+    if llm_st and llm_st.get("llm_used"):
+        st.caption(f"🤖 LLM Validation Active (`{llm_st.get('provider')}` / `{llm_st.get('model')}`)")
 
     understanding = v_rep.get("dataset_understanding") or {}
     suggested = v_rep.get("suggested_targets") or {}
@@ -1118,17 +1109,35 @@ def render_validation_report_details(
     ])
 
     with tab_ov:
+        non_target_cols_set = {
+            str(item.get("column"))
+            for item in (suggested.get("non_target_columns") or [])
+            if isinstance(item, dict) and item.get("column")
+        }
         if understanding:
-            src_badge = "🤖 LLM" if understanding.get("source") == "llm" else "⚡ Deterministic Fallback"
+            src_badge = "🤖 LLM" if understanding.get("source") == "llm" else "🐍 Rule-Based"
             st.markdown(f"**Source:** `{src_badge}` &nbsp;|&nbsp; **Domain Guess:** `{understanding.get('domain_guess', 'general')}`")
-            st.info(understanding.get("human_summary") or understanding.get("dataset_purpose") or "")
-            if understanding.get("potential_quality_issues"):
-                st.markdown("**Potential Quality Issues Identified:**")
-                for issue in understanding["potential_quality_issues"]:
-                    st.markdown(f"- {issue}")
-            if understanding.get("suspicious_or_irrelevant_columns"):
+            summary_txt = understanding.get("human_summary") or understanding.get("dataset_purpose") or ""
+            if summary_txt:
+                st.info(summary_txt)
+            # Only surface quality issues here if they are not already listed in Validation Findings
+            if understanding.get("source") == "llm" and understanding.get("potential_quality_issues"):
+                finding_texts = " ".join(str(f.get("what_was_detected", "")).lower() for f in findings)
+                unique_issues = [
+                    issue for issue in understanding["potential_quality_issues"]
+                    if str(issue).strip().lower() not in finding_texts
+                ]
+                if unique_issues:
+                    st.markdown("**Potential Quality Issues Identified:**")
+                    for issue in unique_issues:
+                        st.markdown(f"- {issue}")
+            suspicious_cols = [
+                item for item in (understanding.get("suspicious_or_irrelevant_columns") or [])
+                if isinstance(item, dict) and str(item.get("column")) not in non_target_cols_set
+            ]
+            if suspicious_cols:
                 st.markdown("**Suspicious / Irrelevant Columns:**")
-                st.dataframe(pd.DataFrame(understanding["suspicious_or_irrelevant_columns"]), width="stretch", hide_index=True)
+                st.dataframe(pd.DataFrame(suspicious_cols), width="stretch", hide_index=True)
             interps = understanding.get("column_interpretations") or []
             if interps:
                 with st.expander(f"📋 Column Interpretations ({len(interps)} columns)", expanded=False):
@@ -1146,8 +1155,8 @@ def render_validation_report_details(
             )
             if t_cfg.get("consequences"):
                 st.info(f"**Configuration Impact:** {t_cfg['consequences']}")
-            if suggested.get("overall_reasoning"):
-                st.caption(f"**Target Identification Reasoning ({suggested.get('source', 'unknown')}):** {suggested['overall_reasoning']}")
+            if suggested.get("overall_reasoning") and suggested.get("source") == "llm":
+                st.caption(f"**Target Identification Reasoning:** {suggested['overall_reasoning']}")
             col_t1, col_t2 = st.columns(2)
             with col_t1:
                 if suggested.get("suggested_targets"):
@@ -1227,7 +1236,6 @@ def render_agent_layer_1(df: pd.DataFrame, state: dict[str, Any]) -> None:
     """Render clean Layer 1: Validation results from an Autonomous Agent run."""
     _inject_agent_ui_css()
     v_rep = state.get("validation_report") or {}
-    strat = state.get("strategy_plan") or {}
     profile = v_rep.get("data_profile") or {}
     t_cols = state.get("target_cols") or v_rep.get("target_cols") or ([state["target_col"]] if state.get("target_col") else [])
 
@@ -1240,19 +1248,6 @@ def render_agent_layer_1(df: pd.DataFrame, state: dict[str, Any]) -> None:
         ],
         min_width=185,
     )
-
-    if strat:
-        _render_callout(
-            f"Supervisor Strategy Plan · {strat.get('recommended_pathway', 'auto')}",
-            f"CV: {strat.get('recommended_cv', 'auto')} — {strat.get('rationale', '')}",
-            tone="info",
-        )
-    if state.get("remediation_notes"):
-        _render_callout("Auto-Remediate Agent", "; ".join(state["remediation_notes"]), tone="success")
-    if v_rep.get("errors"):
-        st.error(f"Errors: {'; '.join(map(str, v_rep['errors']))}")
-    if v_rep.get("warnings"):
-        st.warning(f"Warnings: {'; '.join(map(str, v_rep['warnings']))}")
 
     render_validation_report_details(df, v_rep, key_prefix="agent_layer1")
 

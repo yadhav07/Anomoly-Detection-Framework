@@ -364,3 +364,28 @@ def test_backward_compatibility_and_report_structure() -> None:
     assert isinstance(json.loads(json_str), dict)
     info = get_module_info()
     assert "validate_data_schema" in info["functions"]
+
+
+def test_no_duplicate_findings_for_target_missing_or_constant() -> None:
+    df = pd.DataFrame(
+        {
+            "feature_a": [1.0, 2.0, 3.0, 4.0],
+            "const_target": [1, 1, 1, 1],
+            "miss_target": [0.0, np.nan, 1.0, 0.0],
+        }
+    )
+    res_const = validate_upload(df, target_col="const_target", agent_mode="rule_based")
+    const_findings = [
+        f for f in res_const["validation_findings"]
+        if "const_target" in (f.get("affected_columns") or [])
+    ]
+    assert len(const_findings) == 1
+    assert len(res_const["errors"]) == len(set(res_const["errors"]))
+
+    res_miss = validate_upload(df, target_col="miss_target", agent_mode="rule_based")
+    miss_findings = [
+        f for f in res_miss["validation_findings"]
+        if "miss_target" in (f.get("affected_columns") or []) and "missing" in f.get("what_was_detected", "").lower()
+    ]
+    assert len(miss_findings) == 1
+    assert len(res_miss["warnings"]) == len(set(res_miss["warnings"]))

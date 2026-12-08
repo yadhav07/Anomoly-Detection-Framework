@@ -91,9 +91,8 @@ def _build_fallback_understanding(context: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "source": "deterministic_fallback",
         "dataset_purpose": (
-            f"Tabular dataset '{context.get('dataset_name', 'uploaded_dataset')}' with "
-            f"{context.get('row_count', 0)} rows and {context.get('column_count', 0)} columns "
-            "(inferred via deterministic Python profiling; LLM unavailable)."
+            f"Tabular dataset '{context.get('dataset_name', 'uploaded_dataset')}' "
+            f"({context.get('row_count', 0)} rows × {context.get('column_count', 0)} columns)."
         ),
         "domain_guess": "general",
         "column_type_breakdown": {
@@ -106,9 +105,7 @@ def _build_fallback_understanding(context: Dict[str, Any]) -> Dict[str, Any]:
         "potential_quality_issues": issues,
         "suspicious_or_irrelevant_columns": suspicious,
         "human_summary": (
-            f"Deterministic profile: {context.get('row_count', 0)} rows across {context.get('column_count', 0)} columns "
-            f"({num_cnt} numeric, {cat_cnt} categorical, {dt_cnt} datetime, {text_cnt} text/ID). "
-            "LLM semantic interpretation was not available for this run."
+            f"{num_cnt} numeric, {cat_cnt} categorical, {dt_cnt} datetime, and {text_cnt} text/ID column(s)."
         ),
     }
 
@@ -172,6 +169,12 @@ def identify_targets_with_llm(
 ) -> Tuple[Dict[str, Any], bool, Optional[str]]:
     """Use LLM reasoning to identify candidate targets (single, multiple, or unsupervised)."""
     fb_roles = detect_fallback_roles(df)
+    suggested_names = [t["column"] for t in fb_roles["suggested_targets"]]
+    fb_reasoning = (
+        f"Auto-selected target(s): {', '.join(suggested_names)}."
+        if suggested_names
+        else "No explicit target label detected; defaulting to unsupervised mode."
+    )
     fallback = {
         "source": "deterministic_fallback",
         "recommended_mode": fb_roles["recommended_mode"],
@@ -179,10 +182,7 @@ def identify_targets_with_llm(
         "non_target_columns": fb_roles["non_target_columns"],
         "detected_timestamp_col": fb_roles["detected_timestamp_col"],
         "detected_group_col": fb_roles["detected_group_col"],
-        "overall_reasoning": (
-            "Deterministic fallback target identification based on column naming conventions and binary token checks "
-            "(LLM unavailable)."
-        ),
+        "overall_reasoning": fb_reasoning,
     }
     if not llm_client.available:
         return fallback, False, llm_client.status_message
@@ -266,18 +266,30 @@ def validate_with_llm(
     det_findings = list(det_checks.get("findings", []))
     det_cleaning = list(det_checks.get("cleaning_candidates", []))
 
-    # Add target configuration errors/warnings as findings so explanations stay unified
+    # Build index of existing deterministic findings to avoid duplicate target findings
+    existing_cat_cols = {
+        (f.get("category"), c)
+        for f in det_findings
+        for c in (f.get("affected_columns") or [])
+    }
+    has_dup_cols_finding = any(f.get("id") == "duplicate_columns" for f in det_findings)
+
+    # Add target configuration errors/warnings as findings only if not already reported
     for idx, err_msg in enumerate(target_config.get("errors", [])):
+        err_lower = err_msg.lower()
+        target_cols_list = target_config.get("requested_target_cols", [])
+        if "constant" in err_lower and any(("constant_column", c) in existing_cat_cols for c in target_cols_list):
+            continue
         det_findings.append(
             {
                 "id": f"target_err_{idx}",
                 "title": "Target Configuration Error",
                 "category": "target_configuration",
                 "severity": "error",
-                "affected_columns": target_config.get("requested_target_cols", []),
+                "affected_columns": target_cols_list,
                 "source": "deterministic_python",
                 "what_was_detected": err_msg,
-                "why_detected": "Target selection failed deterministic schema/conflict checks.",
+                "why_detected": "Target selection failed schema or conflict checks.",
                 "why_it_matters": "Invalid or conflicting targets prevent valid supervised anomaly detection.",
                 "evidence": {"target_config_type": target_config.get("config_type")},
                 "recommended_action": "Select valid target column(s) or switch to unsupervised mode.",
@@ -285,13 +297,19 @@ def validate_with_llm(
             }
         )
     for idx, warn_msg in enumerate(target_config.get("warnings", [])):
+        warn_lower = warn_msg.lower()
+        t_cols = target_config.get("target_cols", [])
+        if "missing value" in warn_lower and any(("missing_values", c) in existing_cat_cols for c in t_cols):
+            continue
+        if "multiple times in dataset headers" in warn_lower and has_dup_cols_finding:
+            continue
         det_findings.append(
             {
                 "id": f"target_warn_{idx}",
                 "title": "Target Configuration Warning",
                 "category": "target_configuration",
                 "severity": "warning",
-                "affected_columns": target_config.get("target_cols", []),
+                "affected_columns": t_cols,
                 "source": "deterministic_python",
                 "what_was_detected": warn_msg,
                 "why_detected": "Target column profiling flagged imbalance, missingness, or mixed types.",
@@ -309,9 +327,7 @@ def validate_with_llm(
             {**rec, "source": "deterministic_fallback", "approved": False}
             for rec in det_cleaning
         ],
-        "overall_assessment": (
-            "Validation executed using deterministic Python checks only (LLM unavailable)."
-        ),
+        "overall_assessment": "Validation checks completed.",
     }
 
     if not llm_client.available:
@@ -382,9 +398,14 @@ def validate_with_llm(
         enriched_findings.append(item)
 
     valid_cols = set(context.get("column_types", {}).keys()) or {c["name"] for c in context.get("columns", [])}
+    seen_what = {str(f.get("what_was_detected", "")).strip().lower() for f in enriched_findings}
     for idx, extra in enumerate(parsed.get("additional_findings") or []):
         if not isinstance(extra, dict) or not extra.get("title"):
             continue
+        what_txt = str(extra.get("what_was_detected") or extra.get("title"))
+        if what_txt.strip().lower() in seen_what:
+            continue
+        seen_what.add(what_txt.strip().lower())
         sev = str(extra.get("severity", "observation")).lower()
         if sev not in ("error", "warning", "observation"):
             sev = "observation"
@@ -397,7 +418,7 @@ def validate_with_llm(
                 "severity": sev,
                 "affected_columns": aff_cols,
                 "source": "llm_interpreted",
-                "what_was_detected": str(extra.get("what_was_detected") or extra.get("title")),
+                "what_was_detected": what_txt,
                 "why_detected": str(extra.get("why_detected") or "Identified by LLM semantic review of metadata."),
                 "why_it_matters": str(extra.get("why_it_matters") or "May affect downstream analysis quality."),
                 "evidence": {"source": "llm_metadata_reasoning"},
@@ -549,8 +570,32 @@ def validate_data_schema(
     if v_ok:
         calls_succeeded += 1
 
-    findings = val_reasoning["findings"]
-    cleaning_recs = val_reasoning["cleaning_recommendations"]
+    raw_findings = val_reasoning["findings"]
+    findings: List[Dict[str, Any]] = []
+    seen_finding_keys = set()
+    for f in raw_findings:
+        dedup_key = (
+            str(f.get("severity", "")),
+            str(f.get("category", "")),
+            tuple(f.get("affected_columns") or []),
+            str(f.get("what_was_detected", "")).strip(),
+        )
+        if dedup_key not in seen_finding_keys:
+            seen_finding_keys.add(dedup_key)
+            findings.append(f)
+
+    raw_recs = val_reasoning["cleaning_recommendations"]
+    cleaning_recs: List[Dict[str, Any]] = []
+    seen_rec_keys = set()
+    for r in raw_recs:
+        rec_key = (
+            str(r.get("action_type", "")),
+            tuple(r.get("target_columns") or []),
+            str(r.get("strategy", "")),
+        )
+        if rec_key not in seen_rec_keys:
+            seen_rec_keys.add(rec_key)
+            cleaning_recs.append(r)
 
     # 5. Approval-based cleaning (only approved actions modify working copy)
     cleaning_exec = apply_approved_cleaning(
@@ -560,9 +605,9 @@ def validate_data_schema(
         rejected_action_ids=rejected_cleaning_ids,
     )
 
-    errors = [f["what_was_detected"] for f in findings if f["severity"] == "error"]
-    warnings = [f["what_was_detected"] for f in findings if f["severity"] == "warning"]
-    observations = [f["what_was_detected"] for f in findings if f["severity"] == "observation"]
+    errors = list(dict.fromkeys(f["what_was_detected"] for f in findings if f["severity"] == "error"))
+    warnings = list(dict.fromkeys(f["what_was_detected"] for f in findings if f["severity"] == "warning"))
+    observations = list(dict.fromkeys(f["what_was_detected"] for f in findings if f["severity"] == "observation"))
 
     is_valid = len(errors) == 0
     if not is_valid:

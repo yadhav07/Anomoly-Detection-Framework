@@ -132,9 +132,7 @@ class Layer1LLMClient:
             self.effective_mode = "rule_based"
             self.resolved_model = None
             self.available = False
-            self.status_message = (
-                "Deterministic Rule/Fallback mode selected — LLM reasoning disabled."
-            )
+            self.status_message = "Rule-based validation active."
             return
 
         if self.requested_mode in ("ollama", "auto"):
@@ -150,9 +148,7 @@ class Layer1LLMClient:
                 self.resolved_model = self.model_name or DEFAULT_OLLAMA_MODEL
                 self.available = False
                 self.last_error = err
-                self.status_message = (
-                    f"Ollama LLM unavailable ({err}) — using Deterministic Fallback mode."
-                )
+                self.status_message = f"Ollama unavailable ({err}) — rule-based checks used."
                 return
 
         if self.requested_mode in ("gemini", "auto"):
@@ -167,14 +163,12 @@ class Layer1LLMClient:
             self.resolved_model = self.model_name or DEFAULT_GEMINI_MODEL
             self.available = False
             self.last_error = "No Gemini API key configured (and local Ollama unavailable)."
-            self.status_message = (
-                f"LLM unavailable ({self.last_error}) — using Deterministic Fallback mode."
-            )
+            self.status_message = f"LLM unavailable ({self.last_error}) — rule-based checks used."
             return
 
         self.available = False
         self.last_error = f"Unsupported agent_mode '{self.requested_mode}'."
-        self.status_message = f"LLM unavailable ({self.last_error}) — using Deterministic Fallback mode."
+        self.status_message = f"LLM unavailable ({self.last_error}) — rule-based checks used."
 
     def get_status(self, llm_calls_succeeded: int = 0, llm_calls_attempted: int = 0) -> Dict[str, Any]:
         """Return explicit LLM availability and usage status."""
@@ -246,7 +240,7 @@ class Layer1LLMClient:
             err = f"ChatOllama call failed ({type(exc).__name__}: {exc})"
             self.last_error = err
             self.available = False
-            self.status_message = f"Ollama unavailable ({err}) — using Deterministic Fallback mode."
+            self.status_message = f"Ollama unavailable ({err}) — rule-based checks used."
             return None, err
 
         # 2. Direct Ollama HTTP /api/chat fallback using requests
@@ -270,7 +264,7 @@ class Layer1LLMClient:
                 err = f"Ollama HTTP {resp.status_code}: {resp.text[:200]}"
                 self.last_error = err
                 self.available = False
-                self.status_message = f"Ollama unavailable ({err}) — using Deterministic Fallback mode."
+                self.status_message = f"Ollama unavailable ({err}) — rule-based checks used."
                 return None, err
             body = resp.json()
             content = body.get("message", {}).get("content", "")
@@ -284,7 +278,7 @@ class Layer1LLMClient:
             err = f"Ollama request failed ({type(exc).__name__}: {exc})"
             self.last_error = err
             self.available = False
-            self.status_message = f"Ollama unavailable ({err}) — using Deterministic Fallback mode."
+            self.status_message = f"Ollama unavailable ({err}) — rule-based checks used."
             return None, err
 
     def _call_gemini_json(self, system_prompt: str, user_prompt: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
@@ -321,7 +315,7 @@ class Layer1LLMClient:
             err = f"Gemini LangChain call failed ({type(exc).__name__}: {exc})"
             self.last_error = err
             self.available = False
-            self.status_message = f"Gemini unavailable ({err}) — using Deterministic Fallback mode."
+            self.status_message = f"Gemini unavailable ({err}) — rule-based checks used."
             return None, err
 
         # Direct Gemini REST API fallback via requests
@@ -345,7 +339,7 @@ class Layer1LLMClient:
                 err = f"Gemini HTTP {resp.status_code}: {resp.text[:200]}"
                 self.last_error = err
                 self.available = False
-                self.status_message = f"Gemini unavailable ({err}) — using Deterministic Fallback mode."
+                self.status_message = f"Gemini unavailable ({err}) — rule-based checks used."
                 return None, err
             data = resp.json()
             candidates = data.get("candidates", [])
@@ -361,7 +355,7 @@ class Layer1LLMClient:
             err = f"Gemini request failed ({type(exc).__name__}: {exc})"
             self.last_error = err
             self.available = False
-            self.status_message = f"Gemini unavailable ({err}) — using Deterministic Fallback mode."
+            self.status_message = f"Gemini unavailable ({err}) — rule-based checks used."
             return None, err
 
 

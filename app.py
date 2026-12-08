@@ -478,7 +478,7 @@ def render_layer_1(df: pd.DataFrame, session: dict) -> dict:
     st.caption("LLM-driven dataset understanding, intelligent multi-target configuration, quality validation, and approval-gated cleaning.")
 
     agent_state = session.get("agent_final_state")
-    if agent_state:
+    if agent_state and not session.get("l1_manual_override_active"):
         render_agent_layer_1(df, agent_state)
 
     with st.expander("⚙️ Run / Override Validation & Target Configuration", expanded=not bool(agent_state)):
