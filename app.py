@@ -307,22 +307,26 @@ def init_session_state():
             st.session_state[key] = default
 
 
+_PERSISTED_PREF_KEYS = ("domain", "use_streaming", "threshold", "selected_layer")
+
+
 def save_session_state():
-    """Persist session state to file."""
+    """Persist lightweight user preferences (never stale dataset targets/columns) to file."""
     try:
+        payload = {k: st.session_state[k] for k in _PERSISTED_PREF_KEYS if k in st.session_state}
         with open("session_state.json", "w") as f:
-            json.dump(st.session_state, f)
+            json.dump(payload, f)
     except Exception:
         pass
 
 
 def load_session_state():
-    """Load session state from file - only load keys not already in session state to preserve navigation."""
+    """Load lightweight user preferences from file on fresh sessions."""
     try:
         with open("session_state.json", "r") as f:
             data = json.load(f)
             for key, value in data.items():
-                if key not in st.session_state:
+                if key in _PERSISTED_PREF_KEYS and key not in st.session_state:
                     st.session_state[key] = value
     except (FileNotFoundError, json.JSONDecodeError):
         init_session_state()
@@ -909,26 +913,7 @@ def render_sidebar() -> dict:
 
     st.sidebar.divider()
     if st.sidebar.button("🔄 Reset Session / New Run", key="sidebar_reset_btn", width="stretch"):
-        for k in (
-            "agent_final_state",
-            "agent_tab_l2_last_result",
-            "standalone_l2_copilot_last_result",
-            "pipeline_result",
-            "eda_report",
-            "layer5_summary",
-            "layer5_drift_report",
-            "layer1_report",
-            "df_cleaned",
-            "target_col",
-            "target_cols",
-            "unsupervised_mode",
-            "approved_cleaning_ids",
-            "rejected_cleaning_ids",
-            "timestamp_col",
-            "group_col",
-        ):
-            st.session_state[k] = None
-        st.session_state["layer_complete"] = {}
+        _reset_dataset_session_state()
         st.rerun()
 
     return {
@@ -1015,6 +1000,33 @@ def _render_top_stage_bar(selected_layer: str) -> None:
                 st.rerun()
 
 
+def _reset_dataset_session_state() -> None:
+    """Clear all dataset-specific pipeline results and column selections cleanly."""
+    for k in (
+        "agent_final_state",
+        "agent_tab_l2_last_result",
+        "agent_tab_l2_history",
+        "standalone_l2_copilot_last_result",
+        "standalone_l2_copilot_history",
+        "pipeline_result",
+        "eda_report",
+        "layer5_summary",
+        "layer5_drift_report",
+        "layer1_report",
+        "df_cleaned",
+        "target_col",
+        "timestamp_col",
+        "group_col",
+    ):
+        st.session_state[k] = None
+    st.session_state["target_cols"] = []
+    st.session_state["unsupervised_mode"] = False
+    st.session_state["approved_cleaning_ids"] = []
+    st.session_state["rejected_cleaning_ids"] = []
+    st.session_state["l1_manual_override_active"] = False
+    st.session_state["layer_complete"] = {}
+
+
 def main():
     """Main application entry point."""
     # Initialize session state
@@ -1031,23 +1043,22 @@ def main():
         sig = f"{sidebar_data['data_source']}|{df.shape}|{'|'.join(map(str, df.columns))}"
         prev_sig = st.session_state.get("_dataset_sig")
         if prev_sig is not None and prev_sig != sig:
-            for k in (
-                "agent_final_state",
-                "agent_tab_l2_last_result",
-                "standalone_l2_copilot_last_result",
-                "pipeline_result",
-                "eda_report",
-                "layer5_summary",
-                "layer5_drift_report",
-                "target_col",
-                "timestamp_col",
-                "group_col",
-            ):
-                st.session_state[k] = None
-            st.session_state["layer_complete"] = {}
+            _reset_dataset_session_state()
         st.session_state["_dataset_sig"] = sig
         st.session_state.df_input = df
         st.session_state.df_raw = df
+
+        # Guard against stale column selections loaded from session_state.json
+        valid_cols = set(map(str, df.columns))
+        if st.session_state.get("target_col") not in valid_cols:
+            st.session_state["target_col"] = None
+        st.session_state["target_cols"] = [
+            c for c in (st.session_state.get("target_cols") or []) if c in valid_cols
+        ]
+        if st.session_state.get("timestamp_col") not in valid_cols:
+            st.session_state["timestamp_col"] = None
+        if st.session_state.get("group_col") not in valid_cols:
+            st.session_state["group_col"] = None
     
     # Ensure session state has necessary keys
     if "layer_complete" not in st.session_state:

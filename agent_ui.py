@@ -1350,11 +1350,11 @@ def render_agent_layer_2(df: pd.DataFrame, state: dict[str, Any]) -> None:
                         "Type": info.get("dtype", "-"),
                         "Missing": info.get("missing_count", 0),
                         "Unique": info.get("unique_count", 0),
-                        "Min": round(info["min"], 3) if info.get("min") is not None else "-",
-                        "Mean": round(info["mean"], 3) if info.get("mean") is not None else "-",
-                        "Median": round(info["median"], 3) if info.get("median") is not None else "-",
-                        "Max": round(info["max"], 3) if info.get("max") is not None else "-",
-                        "Std": round(info["std"], 3) if info.get("std") is not None else "-",
+                        "Min": float(round(info["min"], 3)) if info.get("min") is not None else None,
+                        "Mean": float(round(info["mean"], 3)) if info.get("mean") is not None else None,
+                        "Median": float(round(info["median"], 3)) if info.get("median") is not None else None,
+                        "Max": float(round(info["max"], 3)) if info.get("max") is not None else None,
+                        "Std": float(round(info["std"], 3)) if info.get("std") is not None else None,
                         "Outliers": outlier_counts.get(col_name, 0),
                     }
                 )
@@ -1889,10 +1889,18 @@ def render_agent_orchestrator_ui(df: pd.DataFrame, session: Any) -> None:
     preview_head, detected_pii = mask_dataframe_pii(df.head(8))
 
     if run_clicked:
+        valid_df_cols = set(map(str, df.columns))
         if target_mode_choice == "Auto-Detect (Agent Decides)":
-            resolved_target_arg = session.get("target_col") or None
-            resolved_target_cols = session.get("target_cols") or None
-            is_unsup = bool(session.get("unsupervised_mode", False))
+            if session.get("l1_manual_override_active"):
+                cand_tcol = session.get("target_col")
+                resolved_target_arg = cand_tcol if cand_tcol in valid_df_cols else None
+                cand_tcols = [c for c in (session.get("target_cols") or []) if c in valid_df_cols]
+                resolved_target_cols = cand_tcols or None
+                is_unsup = bool(session.get("unsupervised_mode", False))
+            else:
+                resolved_target_arg = None
+                resolved_target_cols = None
+                is_unsup = False
         elif target_mode_choice == "None (Force Unsupervised)":
             resolved_target_arg = "__UNSUPERVISED__"
             resolved_target_cols = []
