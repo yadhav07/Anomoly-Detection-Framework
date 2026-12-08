@@ -61,7 +61,7 @@ The 5-layer pipeline is hardened for real, messy uploads and for the manual UI f
 ## Directory Structure
 
 ```text
-Predictive-Analysis-Framework/
+Anomoly-Detection-Framework/
 ├── app.py                              # Main Streamlit frontend & 5-layer navigation
 ├── agent_orchestrator.py               # LangGraph Supervisor Agent & Hybrid AgentBrain
 ├── agent_ui.py                         # Rich visual dashboard, live charts & EDA Copilot UI
