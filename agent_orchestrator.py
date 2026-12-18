@@ -1674,7 +1674,11 @@ class AgentOrchestrator:
         monitor_cols = [
             c
             for c in df.select_dtypes(include=[np.number]).columns
-            if c != target_col and df[c].notna().all() and np.isfinite(df[c]).all()
+            if c != target_col
+            and not _is_id_column(c)
+            and c != state.get("timestamp_col")
+            and df[c].notna().all()
+            and np.isfinite(df[c]).all()
         ][:6]
         if not monitor_cols:
             monitor_cols = [

@@ -71,13 +71,14 @@ def _inject_agent_ui_css() -> None:
 }
 
 .paf-hero {
-    background: linear-gradient(135deg, #FFFFFF 0%, #F1F5F9 100%);
+    background: linear-gradient(135deg, #FFFFFF 0%, #EEF2FF 100%);
     border: 1px solid #E2E8F0;
+    border-left: 4px solid #4F46E5;
     border-radius: 14px;
-    padding: 15px 18px;
+    padding: 16px 20px;
     margin-bottom: 12px;
     color: #0F172A;
-    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05);
 }
 .paf-hero-top {
     display: flex;
@@ -390,14 +391,15 @@ def _inject_agent_ui_css() -> None:
     white-space: nowrap;
 }
 .paf-kpi-value {
-    font-size: 1.42rem;
+    font-size: clamp(1.02rem, 1.32vw, 1.34rem);
     font-weight: 800;
     letter-spacing: -0.02em;
     font-variant-numeric: tabular-nums;
     color: #0F172A;
     margin-top: 7px;
-    line-height: 1.2;
-    overflow-wrap: anywhere;
+    line-height: 1.22;
+    overflow-wrap: break-word;
+    word-break: normal;
 }
 .paf-kpi-sub {
     font-size: 0.72rem;
@@ -537,11 +539,12 @@ def _render_metric_tiles(
 def _render_hero_header(df: pd.DataFrame, domain: str, agent_mode_label: str) -> None:
     mem_mb = df.memory_usage(deep=True).sum() / (1024 * 1024)
     n_num = int(df.select_dtypes(include="number").shape[1])
+    miss_pct = float(df.isna().sum().sum() / max(df.shape[0] * df.shape[1], 1) * 100.0)
     raw = f"""
 <div class="paf-hero">
     <div class="paf-hero-top">
         <div>
-            <div class="paf-hero-title">5-Layer Autonomous Pipeline Studio</div>
+            <div class="paf-hero-title">Predictive Analysis Framework · 5-Layer Studio</div>
             <p class="paf-hero-sub">
                 Automated validation, PandasAI EDA, self-repairing feature gate, dynamic Model Arena &amp; drift MLOps.
             </p>
@@ -549,6 +552,7 @@ def _render_hero_header(df: pd.DataFrame, domain: str, agent_mode_label: str) ->
         <div class="paf-pill-row">
             <span class="paf-pill">📊 {len(df):,} × {df.shape[1]}</span>
             <span class="paf-pill">🔢 {n_num} Numeric</span>
+            <span class="paf-pill">🩺 {miss_pct:.1f}% Missing</span>
             <span class="paf-pill">💾 {mem_mb:.2f} MB</span>
             <span class="paf-pill">🧭 {html.escape(str(domain))}</span>
         </div>
@@ -577,7 +581,7 @@ def _render_execution_banner(state: dict[str, Any] | None, is_running: bool = Fa
     elif decisions:
         status_txt = f"🔄 Progress: <strong>{completed}/{len(PIPELINE_STAGE_SPECS)}</strong> stages"
     else:
-        status_txt = "🕒 Ready — Select configuration &amp; click <strong>Launch Autonomous Pipeline</strong>"
+        status_txt = "🕒 Ready — Select configuration &amp; click <strong>Run Autonomous 5-Layer Pipeline</strong>"
 
     raw = f"""
 <div class="paf-banner">
@@ -662,6 +666,10 @@ def _render_executive_stepper_html(
         )
     rows.append("</div>")
     return _clean_html("\n".join(rows))
+
+
+def _jump_to_layer_cb(target_layer: str) -> None:
+    st.session_state["_pending_layer_nav"] = target_layer
 
 
 def _render_headline_kpis(state: dict[str, Any] | None) -> None:
@@ -1783,21 +1791,30 @@ def render_agent_orchestrator_ui(df: pd.DataFrame, session: Any) -> None:
 
     with col_studio_right:
         with st.container(border=True):
-            st.markdown("**⚙️ Pipeline Launch Panel**")
+            st.markdown("**🚀 Pipeline Launch Panel**")
+            st.caption("Configure AI mode, domain & target column, then execute all 5 layers automatically.")
             agent_choice = st.selectbox(
-                "Decision Brain",
+                "AI Reasoning Mode",
                 [
                     "Deterministic Rule Agent (Instant)",
                     "Local LLM (Ollama)",
                     "Google Gemini LLM",
                 ],
+                help="Instant Rule Agent requires no API key; Ollama/Gemini enable LLM-assisted reasoning.",
                 key="agent_brain_choice",
             )
             domain_opts = ["auto", "general", "finance_fraud", "iot_streaming"]
+            domain_labels = {
+                "auto": "Auto-Detect Domain",
+                "general": "General Tabular",
+                "finance_fraud": "Finance & Fraud",
+                "iot_streaming": "IoT & Sensor Telemetry",
+            }
             cur_dom = session.get("domain", "auto")
             domain = st.selectbox(
-                "DKB Domain",
+                "Problem Domain",
                 domain_opts,
+                format_func=lambda d: domain_labels.get(d, d),
                 index=domain_opts.index(cur_dom) if cur_dom in domain_opts else 0,
                 key="agent_domain_choice",
             )
@@ -1822,7 +1839,22 @@ def render_agent_orchestrator_ui(df: pd.DataFrame, session: Any) -> None:
             else:
                 agent_mode = "rule_based"
 
-            with st.expander("Target & Execution Options", expanded=False):
+            target_mode_choice = st.selectbox(
+                "Target Column Mode",
+                options=["Auto-Detect (Agent Decides)", "Manual Multi-Target Selection", "None (Force Unsupervised)"],
+                index=0,
+                key="agent_target_mode",
+            )
+            manual_target_cols: list[str] = []
+            if target_mode_choice == "Manual Multi-Target Selection":
+                manual_target_cols = st.multiselect(
+                    "Select Target Column(s)",
+                    options=[str(c) for c in df.columns],
+                    default=[c for c in (session.get("target_cols") or []) if c in df.columns],
+                    key="agent_target_multiselect",
+                )
+
+            with st.expander("Advanced Execution Options", expanded=False):
                 use_streaming = st.checkbox(
                     "Streaming Mode (Low Latency)",
                     value=bool(session.get("use_streaming", False)),
@@ -1835,23 +1867,9 @@ def render_agent_orchestrator_ui(df: pd.DataFrame, session: Any) -> None:
                     help="Injects a leaked/bad feature in Layer 2 to demo Verification Gate self-repair.",
                     key="agent_sim_bad_feat",
                 )
-                target_mode_choice = st.selectbox(
-                    "Target Configuration",
-                    options=["Auto-Detect (Agent Decides)", "Manual Multi-Target Selection", "None (Force Unsupervised)"],
-                    index=0,
-                    key="agent_target_mode",
-                )
-                manual_target_cols: list[str] = []
-                if target_mode_choice == "Manual Multi-Target Selection":
-                    manual_target_cols = st.multiselect(
-                        "Select Target Column(s)",
-                        options=[str(c) for c in df.columns],
-                        default=[c for c in (session.get("target_cols") or []) if c in df.columns],
-                        key="agent_target_multiselect",
-                    )
 
             run_clicked = st.button(
-                "▶ Run 5-Layer Agent",
+                "🚀 Run Autonomous 5-Layer Pipeline",
                 type="primary",
                 key="btn_run_autonomous_agent",
                 width="stretch",
@@ -2010,6 +2028,26 @@ def render_agent_orchestrator_ui(df: pd.DataFrame, session: Any) -> None:
             cards_placeholder.markdown(_render_executive_stepper_html(statuses, decisions), unsafe_allow_html=True)
             with headline_kpi_placeholder.container():
                 _render_headline_kpis(existing)
+                st.markdown(
+                    '<div style="font-size:0.72rem;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#64748B;margin:2px 0 6px 0;">QUICK EXPLORE LAYERS</div>',
+                    unsafe_allow_html=True,
+                )
+                q_cols = st.columns(5)
+                quick_targets = [
+                    ("Layer 1: Validation", "🔍 L1 Data", "quick_jump_l1"),
+                    ("Layer 2: Analysis", "💬 L2 EDA", "quick_jump_l2"),
+                    ("Layer 3: Modelling", "🏆 L3 Arena", "quick_jump_l3"),
+                    ("Layer 4: Reporting", "📄 L4 Brief", "quick_jump_l4"),
+                    ("Layer 5: Versioning", "📉 L5 Drift", "quick_jump_l5"),
+                ]
+                for qc, (qlayer, qlabel, qkey) in zip(q_cols, quick_targets):
+                    qc.button(
+                        qlabel,
+                        key=qkey,
+                        width="stretch",
+                        on_click=_jump_to_layer_cb,
+                        args=(qlayer,),
+                    )
             graph_placeholder.graphviz_chart(
                 build_pipeline_graphviz(
                     statuses,

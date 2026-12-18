@@ -56,8 +56,8 @@ from agent_ui import (
 
 # Page configuration
 st.set_page_config(
-    page_title="Anomaly Agentic AI Framework",
-    page_icon="🛡️",
+    page_title="Predictive Analysis Framework",
+    page_icon="📊",
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -121,11 +121,21 @@ st.markdown(
     section[data-testid="stSidebar"] {
         background: #FFFFFF !important;
         border-right: 1px solid #E2E8F0 !important;
-        width: 265px !important;
-        min-width: 250px !important;
+        width: 294px !important;
+        min-width: 280px !important;
     }
     section[data-testid="stSidebar"] > div {
         padding-top: 1.05rem !important;
+    }
+    section[data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] {
+        background: #F8FAFC !important;
+        border: 1.5px dashed #CBD5E1 !important;
+        border-radius: 10px !important;
+        padding: 10px !important;
+    }
+    section[data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"]:hover {
+        border-color: #6366F1 !important;
+        background: #EEF2FF !important;
     }
     section[data-testid="stSidebar"] hr {
         border-color: #E2E8F0 !important;
@@ -218,11 +228,15 @@ st.markdown(
     }
     .stButton > button {
         min-height: 2.35rem !important;
-        padding: 0.35rem 0.65rem !important;
+        height: auto !important;
+        padding: 0.40rem 0.50rem !important;
         border-radius: 8px !important;
         font-weight: 600 !important;
-        font-size: 0.78rem !important;
-        white-space: nowrap !important;
+        font-size: 0.77rem !important;
+        line-height: 1.25 !important;
+        white-space: normal !important;
+        word-break: keep-all !important;
+        overflow-wrap: normal !important;
         border: 1px solid #CBD5E1 !important;
         background: #FFFFFF !important;
         color: #0F172A !important;
@@ -867,12 +881,14 @@ def _render_sidebar_layer_pills() -> None:
 def render_sidebar() -> dict:
     """Render the light sidebar data & workspace rail."""
     st.sidebar.markdown(
-        '<div style="display:flex;align-items:center;justify-content:space-between;padding:0 2px 10px 2px;border-bottom:1px solid #E2E8F0;margin-bottom:10px;">'
-        '<div>'
-        '<div style="font-size:1.02rem;font-weight:800;color:#0F172A;letter-spacing:-0.02em;">🛡️ SentinelFlow AI</div>'
-        '<div style="font-size:0.71rem;color:#64748B;">Autonomous Analytics Studio</div>'
-        '</div>'
-        '<span style="background:#EEF2FF;border:1px solid #C7D2FE;color:#4338CA;border-radius:6px;padding:2px 7px;font-size:0.64rem;font-weight:700;">STUDIO</span>'
+        '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 2px 12px 2px;border-bottom:1px solid #E2E8F0;margin-bottom:12px;">'
+        '<div style="display:flex;align-items:center;gap:9px;min-width:0;">'
+        '<div style="width:32px;height:32px;border-radius:9px;background:linear-gradient(135deg,#4F46E5 0%,#4338CA 100%);display:flex;align-items:center;justify-content:center;color:#FFFFFF;font-size:0.95rem;flex-shrink:0;box-shadow:0 2px 6px rgba(79,70,229,0.28);">📊</div>'
+        '<div style="min-width:0;">'
+        '<div style="font-size:0.90rem;font-weight:800;color:#0F172A;letter-spacing:-0.02em;line-height:1.18;">Predictive Analysis Framework</div>'
+        '<div style="font-size:0.69rem;color:#64748B;margin-top:1px;">5-Layer Autonomous ML Studio</div>'
+        '</div></div>'
+        '<span style="background:#EEF2FF;border:1px solid #C7D2FE;color:#4338CA;border-radius:6px;padding:2px 6px;font-size:0.60rem;font-weight:700;flex-shrink:0;">5L</span>'
         '</div>',
         unsafe_allow_html=True,
     )
@@ -982,16 +998,16 @@ def _render_top_navbar(selected_layer: str, df: pd.DataFrame | None, placeholder
 
     nav_html = (
         f'<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;'
-        f'padding:11px 16px;margin-bottom:10px;background:#FFFFFF;border:1px solid #E2E8F0;'
-        f'border-radius:12px;box-shadow:0 1px 2px rgba(15,23,42,0.04);">'
+        f'padding:11px 18px;margin-bottom:12px;background:#FFFFFF;border:1px solid #E2E8F0;'
+        f'border-radius:12px;box-shadow:0 1px 3px rgba(15,23,42,0.05);">'
         f'<div style="display:flex;align-items:center;gap:8px;font-size:0.86rem;">'
-        f'<span style="color:#64748B;font-weight:600;">SentinelFlow Studio</span>'
+        f'<span style="color:#4F46E5;font-weight:700;">Predictive Analysis Framework</span>'
         f'<span style="color:#CBD5E1;">/</span>'
         f'<span style="color:#0F172A;font-weight:700;">{selected_layer}</span>'
         f'</div>'
         f'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">'
         f'<span class="paf-mono" style="background:#F8FAFC;border:1px solid #E2E8F0;color:#334155;'
-        f'border-radius:999px;padding:3px 11px;font-size:0.72rem;">{ds_name} · {shape_txt}</span>'
+        f'border-radius:999px;padding:3px 11px;font-size:0.72rem;">{ds_name} &middot; {shape_txt}</span>'
         f'{status_pill}'
         f'</div></div>'
     )
@@ -1046,10 +1062,10 @@ def _render_top_stage_bar(selected_layer: str) -> None:
 def _render_next_layer_button(next_label: str, key: str, ready: bool = True) -> None:
     """Render a sequential 'move to next layer' button for the manual 5-layer flow."""
     st.divider()
-    col_a, col_b = st.columns([1.6, 2.4])
+    col_a, col_b = st.columns([2.1, 1.9])
     with col_a:
         st.button(
-            f"➡️ Move to next layer: {next_label}",
+            f"Next Stage → {next_label}",
             key=key,
             type="primary",
             width="stretch",
@@ -1133,8 +1149,8 @@ def main():
             'border:1px solid #E2E8F0;border-radius:16px;padding:28px 30px;margin-bottom:16px;'
             'box-shadow:0 2px 6px rgba(15,23,42,0.04);">'
             '<div style="display:inline-block;background:#EEF2FF;border:1px solid #C7D2FE;'
-            'color:#4338CA;border-radius:999px;padding:3px 11px;font-size:0.72rem;font-weight:700;margin-bottom:10px;">AUTONOMOUS 5-LAYER ML STUDIO</div>'
-            '<h2 style="margin:0 0 8px 0;color:#0F172A;font-weight:800;letter-spacing:-0.02em;">Upload a Dataset to Launch SentinelFlow AI</h2>'
+            'color:#4338CA;border-radius:999px;padding:3px 11px;font-size:0.72rem;font-weight:700;margin-bottom:10px;">5-LAYER AUTONOMOUS ML STUDIO</div>'
+            '<h2 style="margin:0 0 8px 0;color:#0F172A;font-weight:800;letter-spacing:-0.02em;">Upload a Dataset to Launch Predictive Analysis Framework</h2>'
             '<p style="color:#475569;margin:0;font-size:0.93rem;max-width:760px;line-height:1.55;">'
             'Select the <b>Built-in Synthetic Dataset</b> or drop any <b>CSV, Excel (.xls/.xlsx), or Parquet</b> file in the left sidebar. '
             'The autonomous agent validates schemas, engineers &amp; verifies features, compares models dynamically, and builds drift-ready reports.'
