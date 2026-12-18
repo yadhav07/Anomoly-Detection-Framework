@@ -112,8 +112,9 @@ def block4_adaptive_baseline(
 
     # IsolationForest multi-feature anomaly score normalized to [0, 1]
     if n_rows >= 10:
-        iso = IsolationForest(n_estimators=100, contamination="auto", random_state=42)
-        iso.fit(work.to_numpy(dtype=float))
+        iso = IsolationForest(n_estimators=100, contamination="auto", random_state=42, n_jobs=-1)
+        fit_work = work.sample(n=50_000, random_state=42) if n_rows > 50_000 else work
+        iso.fit(fit_work.to_numpy(dtype=float))
         raw_df = -iso.decision_function(work.to_numpy(dtype=float))
         span = float(raw_df.max() - raw_df.min())
         if span > 1e-12:

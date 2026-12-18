@@ -178,10 +178,10 @@ def _is_likely_timestamp_column(df: pd.DataFrame, col: Any) -> bool:
     if pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
         return True
 
-    sample = series.dropna().astype(str).head(50)
+    sample = series.dropna().astype(str).str.strip().head(50)
     if sample.empty:
         return False
-    parsed = pd.to_datetime(sample, errors="coerce")
+    parsed = pd.to_datetime(sample, errors="coerce", format="mixed")
     return float(parsed.notna().mean()) >= 0.8
 
 
@@ -207,6 +207,10 @@ def _detect_roles(
             "fault",
             "disposition",
             "koi_disposition",
+            "normal/attack",
+            "attack_type",
+            "attack",
+            "class",
             "outcome",
             "churn",
             "default",
@@ -216,7 +220,8 @@ def _detect_roles(
         )
         for preferred in preferred_targets:
             for col in df.columns:
-                if str(col).strip().lower() == preferred:
+                col_s = df[col].iloc[:, 0] if isinstance(df[col], pd.DataFrame) else df[col]
+                if str(col).strip().lower() == preferred and col_s.dropna().nunique() >= 2:
                     resolved_target = col
                     break
             if resolved_target:
@@ -237,6 +242,9 @@ def _detect_roles(
         "positive",
         "negative",
         "anomaly",
+        "attack",
+        "malicious",
+        "intrusion",
         "normal",
         "pass",
         "fail",
@@ -254,7 +262,8 @@ def _detect_roles(
         for col in scan_cols:
             if _is_id_column(col):
                 continue
-            clean_vals = {str(x).strip().lower() for x in df[col].dropna().unique() if str(x).strip() != ""}
+            col_s = df[col].iloc[:, 0] if isinstance(df[col], pd.DataFrame) else df[col]
+            clean_vals = {str(x).strip().lower() for x in col_s.dropna().unique() if str(x).strip() != ""}
             if len(clean_vals) == 2 and clean_vals.issubset(binary_tokens):
                 resolved_target = col
                 break
@@ -1108,11 +1117,18 @@ class AgentOrchestrator:
         findings = report.get("validation_findings") or []
         recommended = report.get("recommended_cleaning") or []
         remediable_columns: set[str] = set()
+        remediable_action_types = {"replace_inf", "impute_missing", "trim_whitespace", "deduplicate_columns", "cast_dtype", "standardize_categorical"}
+        has_dedup_cols_action = False
         for rec in recommended:
-            if str(rec.get("action_type")) in {"replace_inf", "impute_missing", "trim_whitespace"}:
+            atype = str(rec.get("action_type"))
+            if atype in remediable_action_types:
                 remediable_columns.update(str(c) for c in (rec.get("target_columns") or []))
+                if atype == "deduplicate_columns":
+                    has_dedup_cols_action = True
 
         def _is_recoverable_error(finding: dict[str, Any]) -> bool:
+            if finding.get("id") == "duplicate_columns" and has_dedup_cols_action:
+                return True
             if finding.get("category") != "invalid_values":
                 return False
             cols = [str(c) for c in (finding.get("affected_columns") or [])]
@@ -1196,22 +1212,36 @@ class AgentOrchestrator:
         target_set = {state.get("target_col"), *(state.get("target_cols") or [])}
         notes: list[str] = []
 
+        # Deduplicate column headers if duplicate names exist so downstream df[col] returns a Series
+        if df.columns.duplicated().any():
+            new_cols: list[str] = []
+            seen: dict[str, int] = {}
+            for raw_c in df.columns:
+                c_str = str(raw_c)
+                cnt = seen.get(c_str, 0) + 1
+                seen[c_str] = cnt
+                new_cols.append(c_str if cnt == 1 else f"{c_str}__dup{cnt - 1}")
+            df.columns = new_cols
+            notes.append("Deduplicated repeated column header(s)")
+
         inf_fixed = 0
         nan_fixed = 0
         ws_trimmed = 0
+        cast_fixed = 0
         for col in df.select_dtypes(include=[np.number]).columns:
-            inf_mask = np.isinf(df[col].to_numpy(dtype=float))
+            num_arr = pd.to_numeric(df[col], errors="coerce").to_numpy(dtype=float)
+            inf_mask = np.isinf(num_arr)
             if inf_mask.any():
                 inf_fixed += int(inf_mask.sum())
-                df[col] = df[col].replace([np.inf, -np.inf], np.nan)
+                df[col] = pd.to_numeric(df[col], errors="coerce").replace([np.inf, -np.inf], np.nan)
             if col not in target_set and df[col].isna().any():
                 n_na = int(df[col].isna().sum())
                 nan_fixed += n_na
-                med = df[col].median()
-                df[col] = df[col].fillna(0.0 if pd.isna(med) else med)
+                med = pd.to_numeric(df[col], errors="coerce").median()
+                df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0.0 if pd.isna(med) else med)
 
-        for col in df.select_dtypes(exclude=[np.number]).columns:
-            if pd.api.types.is_datetime64_any_dtype(df[col]):
+        for col in list(df.select_dtypes(exclude=[np.number]).columns):
+            if pd.api.types.is_datetime64_any_dtype(df[col]) or pd.api.types.is_bool_dtype(df[col]):
                 continue
             non_na = df[col].notna()
             if non_na.any():
@@ -1222,6 +1252,23 @@ class AgentOrchestrator:
                     ws_trimmed += changed
                     df.loc[non_na, col] = stripped_s
                     df.loc[non_na & (df[col] == ""), col] = np.nan
+            # Cast non-target, non-timestamp numeric-as-string columns cleanly to float
+            if col not in target_set and col != state.get("timestamp_col") and not any(
+                kw in str(col).lower() for kw in ("time", "date", "timestamp", "created_at", "updated_at")
+            ):
+                s_non_na = df[col].dropna().astype(str).str.strip()
+                if len(s_non_na) > 0:
+                    sample_s = s_non_na.head(500).str.replace(r"[,$]", "", regex=True)
+                    num_ratio = float(pd.to_numeric(sample_s, errors="coerce").notna().mean())
+                    if num_ratio >= 0.85:
+                        coerced = pd.to_numeric(
+                            df[col].astype(str).str.strip().str.replace(r"[,$]", "", regex=True),
+                            errors="coerce",
+                        ).replace([np.inf, -np.inf], np.nan)
+                        med = coerced.median()
+                        df[col] = coerced.fillna(0.0 if pd.isna(med) else float(med))
+                        cast_fixed += 1
+                        continue
             if col not in target_set and df[col].isna().any():
                 n_na = int(df[col].isna().sum())
                 nan_fixed += n_na
@@ -1229,6 +1276,8 @@ class AgentOrchestrator:
 
         if inf_fixed:
             notes.append(f"Replaced {inf_fixed} infinite value(s)")
+        if cast_fixed:
+            notes.append(f"Cast {cast_fixed} numeric-text column(s) to float")
         if ws_trimmed:
             notes.append(f"Trimmed whitespace in {ws_trimmed} cell(s)")
         if nan_fixed:
@@ -1573,7 +1622,8 @@ class AgentOrchestrator:
         with agent_context(agent_id="layer4_reporting_agent", run_id=run_id, stage="reporting"):
             with timed_block("agent:layer4_reporting", logger=self.layer5.logger):
                 rep_pipe = ReportingPipeline(feature_names=feature_names, title="Autonomous Agentic AI Report")
-                eval_data = state["df_engineered"][feature_names] if feature_names else None
+                eval_cols = [c for c in feature_names if c in state["df_engineered"].columns]
+                eval_data = state["df_engineered"][eval_cols] if eval_cols else None
                 rep_out = rep_pipe.run(model_res, data=eval_data, feature_names=feature_names)
 
         report_file = self.workspace_dir / "reports" / f"{run_id}_report.html"
@@ -1621,14 +1671,27 @@ class AgentOrchestrator:
         drift_report: dict[str, Any] = {}
         drift_action = AgentDriftActionPlan()
         drift_llm_used = False
-        num_cols = [
+        monitor_cols = [
             c
             for c in df.select_dtypes(include=[np.number]).columns
             if c != target_col and df[c].notna().all() and np.isfinite(df[c]).all()
         ][:6]
+        if not monitor_cols:
+            monitor_cols = [
+                c
+                for c in df.columns
+                if c != target_col and not _is_id_column(c) and 1 < df[c].nunique(dropna=True) <= 200
+            ][:6]
+        if not monitor_cols:
+            monitor_cols = [
+                c
+                for c in df.columns
+                if c != target_col and not _is_id_column(c) and df[c].nunique(dropna=True) > 1
+            ][:6]
 
-        if not state.get("stopped_early") and num_cols:
-            ref_df = df[num_cols].copy()
+        if not state.get("stopped_early") and monitor_cols:
+            step = max(1, len(df) // 20_000)
+            ref_df = df.iloc[::step][monitor_cols].copy() if len(df) > 20_000 else df[monitor_cols].copy()
             self.layer5.fit_and_log_drift_baseline(reference_df=ref_df, mlflow_run_id=ml_run_id)
             split_idx = max(1, int(len(ref_df) * 0.7))
             html_drift = self.workspace_dir / "drift_reports" / f"{run_id}_drift.html"
@@ -1657,7 +1720,7 @@ class AgentOrchestrator:
                 "checkpoint_run_id": run_id,
                 "completed_stages": manifest.get("completed_stages", []),
                 "registered_features": self.layer5.registry.list_features(),
-                "baseline_cols": num_cols,
+                "baseline_cols": monitor_cols,
             }
         )
 

@@ -148,10 +148,29 @@ class CheckpointManager:
         df_md5: str | None = None
         if dataframe is not None:
             pq_file = stage_dir / "data.parquet"
-            _atomic_write_bytes(
-                pq_file,
-                lambda tmp: dataframe.to_parquet(tmp, index=True),
-            )
+            pq_df = dataframe.copy()
+            if pq_df.columns.duplicated().any():
+                new_cols: list[str] = []
+                seen_cols: dict[str, int] = {}
+                for raw_c in pq_df.columns:
+                    c_str = str(raw_c)
+                    cnt = seen_cols.get(c_str, 0) + 1
+                    seen_cols[c_str] = cnt
+                    new_cols.append(c_str if cnt == 1 else f"{c_str}__dup{cnt - 1}")
+                pq_df.columns = new_cols
+            else:
+                pq_df.columns = [str(c) for c in pq_df.columns]
+
+            def _write_pq(tmp: Path) -> None:
+                try:
+                    pq_df.to_parquet(tmp, index=True)
+                except Exception:
+                    safe_pq = pq_df.copy()
+                    for col in safe_pq.select_dtypes(include=["object"]).columns:
+                        safe_pq[col] = safe_pq[col].astype(str)
+                    safe_pq.to_parquet(tmp, index=True)
+
+            _atomic_write_bytes(pq_file, _write_pq)
             if self.lock_readonly:
                 lock_file_readonly(pq_file)
             df_path = str(pq_file)

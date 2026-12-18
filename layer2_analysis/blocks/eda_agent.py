@@ -138,6 +138,8 @@ def compute_correlations(
     """
     # Select numeric columns with non-zero variance (avoid NaN divide warnings on constant/empty cols)
     numeric_df = df.select_dtypes(include=[np.number]).replace([np.inf, -np.inf], np.nan)
+    if len(numeric_df) > 100_000:
+        numeric_df = numeric_df.sample(n=100_000, random_state=42)
     numeric_df = numeric_df.loc[:, numeric_df.nunique(dropna=True) > 1]
 
     if numeric_df.shape[1] < 2:

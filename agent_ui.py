@@ -1606,9 +1606,11 @@ def render_agent_layer_3(df: pd.DataFrame, state: dict[str, Any]) -> None:
             rec_label = "Residual Outliers / Anomalies" if task_type == "REGRESSION" else "Flagged Anomalous Records"
             st.markdown(f"**🚨 Top {rec_label} ({len(flagged)} total above threshold {thr_val:.2f}):**")
         with h_col2:
+            csv_df = preview_df.head(100_000) if len(preview_df) > 100_000 else preview_df
+            btn_lbl = "📥 Download Scored Dataset (Top 100k .csv)" if len(preview_df) > 100_000 else "📥 Download Scored Dataset (.csv)"
             st.download_button(
-                "📥 Download Scored Dataset (.csv)",
-                data=preview_df.to_csv(index=False).encode("utf-8"),
+                btn_lbl,
+                data=csv_df.to_csv(index=False).encode("utf-8"),
                 file_name="scored_predictions.csv",
                 mime="text/csv",
                 key="btn_download_scored_csv",
@@ -1765,7 +1767,7 @@ def render_agent_layer_5(state: dict[str, Any]) -> None:
                         "Definition": item.get("definition", "-"),
                         "Dependencies": ", ".join(item.get("dependencies") or []),
                         "NaN Strategy": nan_r.get("strategy", "-") if isinstance(nan_r, dict) else str(nan_r),
-                        "Scaling": scale_r.get("method", "-") if isinstance(scale_r, dict) else str(scale_r),
+                        "Scaling": (scale_r.get("strategy") or scale_r.get("method", "-")) if isinstance(scale_r, dict) else str(scale_r),
                     }
                 )
             st.dataframe(pd.DataFrame(clean_reg), width="stretch", hide_index=True)

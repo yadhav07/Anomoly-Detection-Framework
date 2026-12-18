@@ -43,6 +43,7 @@ _LEAKAGE_HINTS = (
 _BINARY_TOKENS = {
     "0", "1", "true", "false", "yes", "no", "y", "n", "0.0", "1.0",
     "confirmed", "false positive", "positive", "negative", "anomaly", "normal",
+    "attack", "malicious", "intrusion",
     "pass", "fail", "fraud", "legit", "fault", "healthy", "present", "absent",
     "malignant", "benign",
 }
@@ -110,11 +111,13 @@ def configure_targets(
     if not unsupervised:
         if target_cols is not None:
             for item in target_cols:
-                s = str(item).strip()
+                raw_s = str(item)
+                s = raw_s if raw_s in df.columns else raw_s.strip()
                 if s and s != "__UNSUPERVISED__":
                     selected.append(s)
         elif target_col and str(target_col).strip() and str(target_col).strip() != "__UNSUPERVISED__":
-            selected = [str(target_col).strip()]
+            raw_t = str(target_col)
+            selected = [raw_t if raw_t in df.columns else raw_t.strip()]
 
     # Deduplicate while preserving order
     dedup_selected: List[str] = []
@@ -579,14 +582,14 @@ def run_deterministic_checks(
                         f"negative_{idx}_{col}",
                         f"Negative Values in Non-Negative Column '{col}'",
                         "invalid_values",
-                        "error",
+                        "warning",
                         [col],
                         f"Column '{col}' has {neg_cnt} negative value(s) (min={float(np.min(finite)):.3g}).",
                         "Column name indicates a physically non-negative quantity, yet values < 0 exist.",
-                        "Negative age, price, quantity, or duration typically reflects corrupted records or sentinel codes.",
+                        "Negative values may indicate refunds, deltas, normalized data, sentinel codes, or corrupted records.",
                         {"column": col, "negative_count": neg_cnt, "min": float(np.min(finite))},
-                        "Inspect and correct or remove invalid negative entries.",
-                        "Corrupted values will distort distributions and anomaly thresholds.",
+                        "Inspect whether negative values represent signed deltas/sentinels or require cleaning.",
+                        "Unverified negative entries can skew distributions and anomaly thresholds.",
                     )
             if "age" in col_low.split("_") and finite.size > 0:
                 too_old = int((finite > 130).sum())
@@ -670,7 +673,7 @@ def run_deterministic_checks(
                         full_dt = pd.to_datetime(stripped, errors="coerce", format="mixed")
                         bad_dt = int(full_dt.isna().sum())
                         if bad_dt > 0 or not pd.api.types.is_datetime64_any_dtype(s):
-                            sev = "error" if (is_ts_named and dt_ratio < 0.5) else "warning"
+                            sev = "warning"
                             _add_finding(
                                 f"datetime_{idx}_{col}",
                                 f"Datetime Format / Type Inconsistency in '{col}'",
@@ -837,6 +840,7 @@ def detect_fallback_roles(df: pd.DataFrame) -> Dict[str, Any]:
     preferred_targets = (
         "target", "anomaly", "is_anomaly", "anomaly_flag", "label",
         "fraud", "is_fraud", "fault", "disposition", "koi_disposition",
+        "normal/attack", "attack_type", "attack", "class",
         "outcome", "churn", "default", "diagnosis", "diabetic", "diabetes",
     )
     suggested_targets: List[Dict[str, Any]] = []

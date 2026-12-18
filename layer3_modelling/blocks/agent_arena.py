@@ -82,7 +82,9 @@ def _build_supervised_catalog(
     imbalanced: bool = False,
 ) -> Dict[str, Callable[[], Any]]:
     """Build task-appropriate candidate model factories without hardcoding one estimator."""
-    tree_depth = 12 if n_rows < 2000 else None
+    tree_depth = 12 if n_rows < 2000 else (16 if n_rows > 30000 else None)
+    n_trees = 100 if n_rows > 30000 else 150
+    gb_iter = 150 if n_rows > 30000 else 200
     gb_lr = 0.06 if n_rows >= 3000 else 0.08
     gb_depth = 6 if n_rows < 1000 else None
 
@@ -94,13 +96,13 @@ def _build_supervised_catalog(
                 [("scaler", _make_scaler(scaler_choice)), ("clf", LogisticRegression(max_iter=1000, class_weight=cw_lin, random_state=42))]
             ),
             "RandomForest": lambda: RandomForestClassifier(
-                n_estimators=150, max_depth=tree_depth, class_weight=cw_rf, random_state=42, n_jobs=-1
+                n_estimators=n_trees, max_depth=tree_depth, class_weight=cw_rf, random_state=42, n_jobs=-1
             ),
             "ExtraTrees": lambda: ExtraTreesClassifier(
-                n_estimators=150, max_depth=tree_depth, class_weight=cw_lin, random_state=42, n_jobs=-1
+                n_estimators=n_trees, max_depth=tree_depth, class_weight=cw_lin, random_state=42, n_jobs=-1
             ),
             "HistGradientBoosting": lambda: HistGradientBoostingClassifier(
-                max_iter=200, learning_rate=gb_lr, max_depth=gb_depth, class_weight=cw_lin, random_state=42
+                max_iter=gb_iter, learning_rate=gb_lr, max_depth=gb_depth, class_weight=cw_lin, random_state=42
             ),
         }
         if TABPFN_AVAILABLE and n_rows <= 10000:
@@ -114,13 +116,13 @@ def _build_supervised_catalog(
                 [("scaler", _make_scaler(scaler_choice)), ("clf", LogisticRegression(max_iter=1000, class_weight=cw_lin, random_state=42))]
             ),
             "RandomForest": lambda: RandomForestClassifier(
-                n_estimators=150, max_depth=tree_depth, class_weight="balanced_subsample" if imbalanced else None, random_state=42, n_jobs=-1
+                n_estimators=n_trees, max_depth=tree_depth, class_weight="balanced_subsample" if imbalanced else None, random_state=42, n_jobs=-1
             ),
             "ExtraTrees": lambda: ExtraTreesClassifier(
-                n_estimators=150, max_depth=tree_depth, random_state=42, n_jobs=-1
+                n_estimators=n_trees, max_depth=tree_depth, class_weight=cw_lin, random_state=42, n_jobs=-1
             ),
             "HistGradientBoosting": lambda: HistGradientBoostingClassifier(
-                max_iter=200, learning_rate=gb_lr, max_depth=gb_depth, random_state=42
+                max_iter=gb_iter, learning_rate=gb_lr, max_depth=gb_depth, class_weight=cw_lin, random_state=42
             ),
         }
 
@@ -134,15 +136,50 @@ def _build_supervised_catalog(
             [("scaler", RobustScaler()), ("reg", HuberRegressor(max_iter=500))]
         ),
         "RandomForestRegressor": lambda: RandomForestRegressor(
-            n_estimators=150, max_depth=tree_depth, random_state=42, n_jobs=-1
+            n_estimators=n_trees, max_depth=tree_depth, random_state=42, n_jobs=-1
         ),
         "ExtraTreesRegressor": lambda: ExtraTreesRegressor(
-            n_estimators=150, max_depth=tree_depth, random_state=42, n_jobs=-1
+            n_estimators=n_trees, max_depth=tree_depth, random_state=42, n_jobs=-1
         ),
         "HistGradientBoostingRegressor": lambda: HistGradientBoostingRegressor(
-            max_iter=200, learning_rate=gb_lr, max_depth=gb_depth, loss=loss_fn, random_state=42
+            max_iter=gb_iter, learning_rate=gb_lr, max_depth=gb_depth, loss=loss_fn, random_state=42
         ),
     }
+
+
+def _stratified_subsample_indices(
+    y: Optional[np.ndarray],
+    n_total: int,
+    max_rows: int,
+    seed: int = 42,
+) -> np.ndarray:
+    """Deterministically cap training/CV rows on very large datasets while keeping rare classes."""
+    if n_total <= max_rows:
+        return np.arange(n_total)
+    rng = np.random.default_rng(seed)
+    if y is None or len(y) != n_total:
+        return np.sort(rng.choice(n_total, size=max_rows, replace=False))
+
+    uniq, counts = np.unique(y, return_counts=True)
+    if len(uniq) > 50:
+        return np.sort(rng.choice(n_total, size=max_rows, replace=False))
+
+    # Allocate budget starting from rarest classes so minority anomalies are preserved
+    selected: list[np.ndarray] = []
+    remaining_budget = max_rows
+    order = np.argsort(counts)
+    for idx_pos, cls_idx in enumerate(order):
+        cls_val = uniq[cls_idx]
+        cls_rows = np.where(y == cls_val)[0]
+        rem_classes = len(order) - idx_pos
+        fair_share = max(1, remaining_budget // rem_classes)
+        take = min(len(cls_rows), fair_share)
+        chosen = cls_rows if take == len(cls_rows) else rng.choice(cls_rows, size=take, replace=False)
+        selected.append(chosen)
+        remaining_budget -= len(chosen)
+
+    merged = np.concatenate(selected) if selected else np.arange(min(n_total, max_rows))
+    return np.sort(merged)
 
 
 def _safe_cv_splitter(
@@ -266,7 +303,13 @@ def _extract_arena_feature_importance(
             from sklearn.inspection import permutation_importance
 
             scorer = "r2" if task_type == "regression" else ("f1_macro" if task_type == "multiclass" else "f1")
-            perm = permutation_importance(model, X_eval, y_eval, n_repeats=5, random_state=42, scoring=scorer)
+            if len(X_eval) > 2000:
+                sample_idx = np.random.default_rng(42).choice(len(X_eval), size=2000, replace=False)
+                X_perm = X_eval.iloc[sample_idx]
+                y_perm = y_eval[sample_idx]
+            else:
+                X_perm, y_perm = X_eval, y_eval
+            perm = permutation_importance(model, X_perm, y_perm, n_repeats=5, random_state=42, scoring=scorer)
             imp = np.maximum(perm.importances_mean, 0.0)
             total = float(imp.sum())
             if total > 0:
@@ -300,7 +343,7 @@ def _run_unsupervised_arena(
 ) -> Dict[str, Any]:
     """Run dynamic unsupervised anomaly detector tournament."""
     X_tr, _ = _prepare_features(train_df, holdout_df, target_col=None, timestamp_col=timestamp_col, group_col=group_col)
-    X_full, _ = _prepare_features(df, df.head(1), target_col=None, timestamp_col=timestamp_col, group_col=group_col)
+    _, X_full = _prepare_features(train_df, df, target_col=None, timestamp_col=timestamp_col, group_col=group_col)
     X_full = X_full.reindex(columns=X_tr.columns, fill_value=0.0)
     feature_names = list(X_tr.columns)
 
@@ -337,8 +380,9 @@ def _run_unsupervised_arena(
     iso_model = None
     if not use_streaming:
         t0 = time.perf_counter()
-        iso_model = IsolationForest(n_estimators=150, contamination="auto", random_state=42)
-        iso_model.fit(X_tr)
+        iso_model = IsolationForest(n_estimators=120, contamination="auto", random_state=42, n_jobs=-1)
+        fit_X_tr = X_tr.sample(n=50_000, random_state=42) if len(X_tr) > 50_000 else X_tr
+        iso_model.fit(fit_X_tr)
         iso_scores = _norm_raw(-iso_model.decision_function(X_full))
         dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         fi_iso = _compute_feature_importance(iso_model, X_full.head(min(500, len(X_full))), None)
@@ -528,8 +572,8 @@ def run_dynamic_agent_modelling(
     X_train, X_holdout = _prepare_features(
         train_df, holdout_df, target_col=target_col, timestamp_col=timestamp_col, group_col=group_col
     )
-    X_full, _ = _prepare_features(
-        df, df.head(1), target_col=target_col, timestamp_col=timestamp_col, group_col=group_col
+    _, X_full = _prepare_features(
+        train_df, df, target_col=target_col, timestamp_col=timestamp_col, group_col=group_col
     )
     X_full = X_full.reindex(columns=X_train.columns, fill_value=0.0)
     feature_names = list(X_train.columns)
@@ -576,7 +620,16 @@ def run_dynamic_agent_modelling(
         requested_models = list(catalog.keys())
 
     groups_arr = train_df[group_col].to_numpy() if (group_col and group_col in train_df.columns) else None
-    cv_pair = _safe_cv_splitter(cv_strategy, y_train if task_type in ("binary", "multiclass") else None, len(X_train), groups_arr)
+    y_for_cap = y_train if task_type in ("binary", "multiclass") else None
+    cv_idx = _stratified_subsample_indices(y_for_cap, len(X_train), max_rows=25_000, seed=42)
+    X_cv = X_train.iloc[cv_idx].reset_index(drop=True)
+    y_cv = y_train[cv_idx]
+    groups_cv = groups_arr[cv_idx] if groups_arr is not None else None
+    cv_pair = _safe_cv_splitter(cv_strategy, y_cv if task_type in ("binary", "multiclass") else None, len(X_cv), groups_cv)
+
+    fit_idx = _stratified_subsample_indices(y_for_cap, len(X_train), max_rows=80_000, seed=42)
+    X_fit = X_train.iloc[fit_idx].reset_index(drop=True) if len(fit_idx) < len(X_train) else X_train
+    y_fit = y_train[fit_idx] if len(fit_idx) < len(X_train) else y_train
 
     evaluated_candidates: List[Dict[str, Any]] = []
     skipped_rows: List[Dict[str, Any]] = []
@@ -586,18 +639,18 @@ def run_dynamic_agent_modelling(
         factory = catalog[model_name]
         t0 = time.perf_counter()
         try:
-            # 1. Cross-Validation score on train_df
+            # 1. Cross-Validation score on train_df (stratified-capped on very large datasets)
             cv_scores: List[float] = []
             if cv_pair is not None:
                 splitter, grp = cv_pair
-                for tr_idx, va_idx in splitter.split(X_train, y_train, grp):
-                    y_tr_fold = y_train[tr_idx]
-                    y_va_fold = y_train[va_idx]
+                for tr_idx, va_idx in splitter.split(X_cv, y_cv, grp):
+                    y_tr_fold = y_cv[tr_idx]
+                    y_va_fold = y_cv[va_idx]
                     if task_type in ("binary", "multiclass") and len(np.unique(y_tr_fold)) < 2:
                         continue
                     est_fold = clone(factory()) if hasattr(factory(), "get_params") else factory()
-                    est_fold.fit(X_train.iloc[tr_idx], y_tr_fold)
-                    va_out, _ = _score_matrix(est_fold, X_train.iloc[va_idx], task_type)
+                    est_fold.fit(X_cv.iloc[tr_idx], y_tr_fold)
+                    va_out, _ = _score_matrix(est_fold, X_cv.iloc[va_idx], task_type)
                     if task_type == "binary":
                         fm = _eval_binary_metrics(y_va_fold, va_out, threshold)
                     elif task_type == "multiclass":
@@ -608,9 +661,9 @@ def run_dynamic_agent_modelling(
 
             cv_mean = float(np.mean(cv_scores)) if cv_scores else None
 
-            # 2. Final fit on train_df & score blind holdout_df
+            # 2. Final fit on train_df (stratified-capped at 80k rows on massive tables) & score blind holdout_df
             model = factory()
-            model.fit(X_train, y_train)
+            model.fit(X_fit, y_fit)
             ho_out, ho_probs = _score_matrix(model, X_holdout, task_type)
             if y_holdout is not None and len(y_holdout) == len(ho_out):
                 if task_type == "binary":
@@ -620,11 +673,11 @@ def run_dynamic_agent_modelling(
                 else:
                     ho_metrics = _eval_regression_metrics(y_holdout, ho_out)
             else:
-                tr_out, _ = _score_matrix(model, X_train, task_type)
+                tr_out, _ = _score_matrix(model, X_fit, task_type)
                 ho_metrics = (
-                    _eval_binary_metrics(y_train, tr_out, threshold)
+                    _eval_binary_metrics(y_fit, tr_out, threshold)
                     if task_type == "binary"
-                    else (_eval_multiclass_metrics(y_train, tr_out) if task_type == "multiclass" else _eval_regression_metrics(y_train, tr_out))
+                    else (_eval_multiclass_metrics(y_fit, tr_out) if task_type == "multiclass" else _eval_regression_metrics(y_fit, tr_out))
                 )
 
             ho_rank = _rank_key_for_metric(ho_metrics, primary_metric)

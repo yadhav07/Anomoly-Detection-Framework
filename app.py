@@ -999,6 +999,11 @@ def _render_top_navbar(selected_layer: str, df: pd.DataFrame | None, placeholder
     target.markdown(nav_html, unsafe_allow_html=True)
 
 
+def _set_pending_layer_nav(target_layer: str) -> None:
+    """Callback to switch active workspace layer cleanly before the next Streamlit pass."""
+    st.session_state["_pending_layer_nav"] = target_layer
+
+
 def _render_top_stage_bar(selected_layer: str) -> None:
     """Render a horizontal 6-stage top navigation bar synced cleanly with the sidebar."""
     agent_state = st.session_state.get("agent_final_state") or {}
@@ -1028,15 +1033,14 @@ def _render_top_stage_bar(selected_layer: str) -> None:
     cols = st.columns(len(nav_specs))
     for col, (opt_val, btn_label, btn_key) in zip(cols, nav_specs):
         is_active = selected_layer == opt_val
-        if col.button(
+        col.button(
             btn_label,
             key=btn_key,
             type="primary" if is_active else "secondary",
             width="stretch",
-        ):
-            if not is_active:
-                st.session_state["_pending_layer_nav"] = opt_val
-                st.rerun()
+            on_click=_set_pending_layer_nav if not is_active else None,
+            args=(opt_val,) if not is_active else (),
+        )
 
 
 def _render_next_layer_button(next_label: str, key: str, ready: bool = True) -> None:
@@ -1044,9 +1048,14 @@ def _render_next_layer_button(next_label: str, key: str, ready: bool = True) -> 
     st.divider()
     col_a, col_b = st.columns([1.6, 2.4])
     with col_a:
-        if st.button(f"➡️ Move to next layer: {next_label}", key=key, type="primary", width="stretch"):
-            st.session_state["_pending_layer_nav"] = next_label
-            st.rerun()
+        st.button(
+            f"➡️ Move to next layer: {next_label}",
+            key=key,
+            type="primary",
+            width="stretch",
+            on_click=_set_pending_layer_nav,
+            args=(next_label,),
+        )
     with col_b:
         if not ready:
             st.caption("Tip: run this layer first so the next layer has results to consume.")

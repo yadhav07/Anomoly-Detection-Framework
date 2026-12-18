@@ -1,11 +1,16 @@
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from html_report_builder import HTMLReportBuilder
-from pipeline import ReportingPipeline, run_reporting_pipeline
-from shap_explainer import SHAPExplainer
-from storytelling_agent import StorytellingAgent
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from layer4_reporting.blocks.html_report_builder import HTMLReportBuilder
+from layer4_reporting.blocks.pipeline import ReportingPipeline, run_reporting_pipeline
+from layer4_reporting.blocks.shap_explainer import SHAPExplainer
+from layer4_reporting.blocks.storytelling_agent import StorytellingAgent
 
 
 class SHAPExplainerTests(unittest.TestCase):

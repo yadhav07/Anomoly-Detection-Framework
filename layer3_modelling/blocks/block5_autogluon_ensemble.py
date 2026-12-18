@@ -51,7 +51,7 @@ def _encode_binary_target(y: pd.Series) -> Tuple[Optional[pd.Series], bool]:
     if len(str_vals) != 2:
         return None, False
 
-    pos_hints = {"1", "true", "yes", "y", "anomaly", "fraud", "fault", "positive", "1.0"}
+    pos_hints = {"1", "true", "yes", "y", "anomaly", "attack", "malicious", "intrusion", "fraud", "fault", "positive", "1.0"}
     if str_vals[1] in pos_hints:
         pos_label, neg_label = str_vals[1], str_vals[0]
     elif str_vals[0] in pos_hints:
@@ -82,21 +82,49 @@ def _prepare_features(
 
     X_tr = pd.DataFrame(index=train_df.index)
     X_ho = pd.DataFrame(index=holdout_df.index)
+    text_budget = 12
 
     for col in candidate_cols:
-        if pd.api.types.is_numeric_dtype(train_df[col]):
-            tr_num = pd.to_numeric(train_df[col], errors="coerce").replace([np.inf, -np.inf], np.nan)
-            ho_num = pd.to_numeric(holdout_df[col], errors="coerce").replace([np.inf, -np.inf], np.nan) if col in holdout_df.columns else pd.Series(0.0, index=holdout_df.index)
+        tr_col = train_df[col].iloc[:, 0] if isinstance(train_df[col], pd.DataFrame) else train_df[col]
+        ho_col = (
+            (holdout_df[col].iloc[:, 0] if isinstance(holdout_df[col], pd.DataFrame) else holdout_df[col])
+            if col in holdout_df.columns
+            else pd.Series(np.nan, index=holdout_df.index)
+        )
+        if pd.api.types.is_numeric_dtype(tr_col) and not pd.api.types.is_bool_dtype(tr_col):
+            tr_num = pd.to_numeric(tr_col, errors="coerce").replace([np.inf, -np.inf], np.nan)
+            ho_num = pd.to_numeric(ho_col, errors="coerce").replace([np.inf, -np.inf], np.nan)
             med = float(tr_num.median()) if not pd.isna(tr_num.median()) else 0.0
             X_tr[col] = tr_num.fillna(med)
             X_ho[col] = ho_num.fillna(med)
-        elif not pd.api.types.is_datetime64_any_dtype(train_df[col]):
-            # Low-cardinality categorical encoding fitted on train only
-            if train_df[col].nunique(dropna=True) <= 25:
-                cats = {str(v): idx for idx, v in enumerate(train_df[col].dropna().astype(str).unique())}
-                X_tr[col] = train_df[col].astype(str).map(cats).fillna(-1).astype(float)
-                ho_col = holdout_df[col] if col in holdout_df.columns else pd.Series("", index=holdout_df.index)
-                X_ho[col] = ho_col.astype(str).map(cats).fillna(-1).astype(float)
+        elif pd.api.types.is_bool_dtype(tr_col):
+            X_tr[col] = tr_col.astype(float).fillna(0.0)
+            X_ho[col] = ho_col.astype(float).fillna(0.0)
+        elif not pd.api.types.is_datetime64_any_dtype(tr_col):
+            n_uniq = int(tr_col.nunique(dropna=True))
+            tr_str = tr_col.fillna("__MISSING__").astype(str).str.strip()
+            ho_str = ho_col.fillna("__MISSING__").astype(str).str.strip()
+            if n_uniq <= 25:
+                cats = {v: idx for idx, v in enumerate(tr_str.unique())}
+                X_tr[col] = tr_str.map(cats).fillna(-1).astype(float)
+                X_ho[col] = ho_str.map(cats).fillna(-1).astype(float)
+            elif n_uniq <= 500:
+                # Train-only normalized frequency encoding for medium/high-cardinality categoricals
+                freq_map = tr_str.value_counts(normalize=True).to_dict()
+                X_tr[f"{col}__freq"] = tr_str.map(freq_map).fillna(0.0).astype(float)
+                X_ho[f"{col}__freq"] = ho_str.map(freq_map).fillna(0.0).astype(float)
+            elif text_budget > 0:
+                # General structural signals for free-text / IP / log columns
+                text_budget -= 1
+                freq_map = tr_str.value_counts(normalize=True).to_dict()
+                X_tr[f"{col}__len"] = tr_str.str.len().astype(float)
+                X_ho[f"{col}__len"] = ho_str.str.len().astype(float)
+                X_tr[f"{col}__words"] = tr_str.str.split().str.len().astype(float)
+                X_ho[f"{col}__words"] = ho_str.str.split().str.len().astype(float)
+                X_tr[f"{col}__digits"] = tr_str.str.count(r"\d").astype(float)
+                X_ho[f"{col}__digits"] = ho_str.str.count(r"\d").astype(float)
+                X_tr[f"{col}__freq"] = tr_str.map(freq_map).fillna(0.0).astype(float)
+                X_ho[f"{col}__freq"] = ho_str.map(freq_map).fillna(0.0).astype(float)
 
     if X_tr.shape[1] == 0:
         X_tr["feature_0"] = np.arange(len(train_df), dtype=float)

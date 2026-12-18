@@ -124,7 +124,7 @@ def _build_plotly_chart(
         return None
     valid_color = color_col if (color_col and color_col in df.columns) else None
     color_arg: Any = valid_color
-    work = df.copy()
+    work = df.sample(n=10_000, random_state=42) if len(df) > 10_000 else df.copy()
     if valid_color and work[valid_color].nunique(dropna=True) <= 10:
         work[valid_color] = work[valid_color].astype(str)
     elif valid_color:

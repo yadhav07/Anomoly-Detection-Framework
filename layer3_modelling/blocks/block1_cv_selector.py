@@ -37,7 +37,7 @@ def _detect_task_type(y: Optional[pd.Series]) -> str:
     if n_classes == 2:
         _, counts = np.unique(val_series, return_counts=True)
         min_c, max_c = counts.min(), counts.max()
-        if min_c > 0 and max_c / min_c > 20 and min_c < 100:
+        if min_c > 0 and max_c / min_c > 20:
             return "imbalanced_binary"
         return "binary"
 
@@ -79,8 +79,15 @@ def block1_cv_selector(
         train_df = df.copy().reset_index(drop=True)
         holdout_df = df.copy().reset_index(drop=True)
     elif timestamp_col is not None and timestamp_col in df.columns:
-        # Chronological 80/20 split to prevent future leakage
-        sorted_df = df.sort_values(timestamp_col, kind="mergesort")
+        # Chronological 80/20 split to prevent future leakage (type-safe sort key)
+        ts_raw = df[timestamp_col]
+        if pd.api.types.is_datetime64_any_dtype(ts_raw) or pd.api.types.is_numeric_dtype(ts_raw):
+            sort_key = ts_raw
+        else:
+            parsed_dt = pd.to_datetime(ts_raw, errors="coerce", format="mixed")
+            sort_key = parsed_dt if float(parsed_dt.notna().mean()) >= 0.5 else ts_raw.astype(str)
+        order_idx = sort_key.argsort(kind="mergesort")
+        sorted_df = df.iloc[order_idx]
         split_at = max(1, n_rows - holdout_size)
         train_df = sorted_df.iloc[:split_at].reset_index(drop=True)
         holdout_df = sorted_df.iloc[split_at:].reset_index(drop=True)
